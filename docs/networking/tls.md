@@ -13,6 +13,39 @@ The underlying implementation automatically switches to SSL/TLS if `libcurl` pro
 
 You can also further customize the behavior of the SSL/TLS protocol by passing more configuration items to the request.
 
+## SSL Context Callback
+
+Pass `cpr::ssl::SslCtxCallback` to `cpr::Ssl()` to customize the TLS context after libcurl applies its TLS options and before the handshake. The active libcurl TLS backend must support the callback. Consult libcurl for [backend support and callback behavior](https://curl.se/libcurl/c/CURLOPT_SSL_CTX_FUNCTION.html).
+
+The callback receives the session's `std::shared_ptr<cpr::CurlHolder>`, a backend-specific TLS context pointer, and the optional `intptr_t` value supplied when constructing the callback. The context pointer is valid only during the call. A transfer can invoke the callback more than once, for example when it follows a redirect to another HTTPS server.
+
+Return `CURLE_OK` to continue or a libcurl error to abort the transfer. CPR maps the error to `response.error.code`. If the callback throws, CPR reports `cpr::ErrorCode::ABORTED_BY_CALLBACK`.
+
+```cpp
+#include <cstdint>
+#include <memory>
+
+#include <cpr/cpr.h>
+#include <curl/curl.h>
+
+int main() {
+    const cpr::ssl::SslCtxCallback callback{
+        [](const std::shared_ptr<cpr::CurlHolder>&, void*, std::intptr_t) {
+            return CURLE_OK;
+        }};
+
+    const cpr::Response response =
+        cpr::Get(cpr::Url{"https://example.com"}, cpr::Ssl(callback));
+    return response.error ? 1 : 0;
+}
+```
+
+With the callback configured, CPR asks libcurl for a fresh initial connection and to close connections after use. CPR also disables TLS session caching and, with libcurl 7.87.0 or newer, CA store caching. A redirect can still use a cached connection, and multiplexed requests can share a connection before it closes. If a transfer must run the callback, use a standalone session without connection pooling, multiplexing, or redirects.
+
+On a reused `cpr::Session`, calling `SetSslOptions()` with options that omit the callback clears it.
+
+Configuring an unsupported backend throws `std::runtime_error`. Combining the callback with `cpr::ssl::CaBuffer` throws `std::logic_error` because both use the same libcurl hook.
+
 ## SSL/TLS Version
 
 CPR uses libcurl's default TLS version range unless you specify a version. Since libcurl 8.16.0, that range starts at TLS 1.2 unless the TLS backend requires a newer version. See [libcurl's TLS version documentation](https://curl.se/libcurl/c/CURLOPT_SSLVERSION.html).
@@ -114,7 +147,7 @@ cpr::SslOptions ssl_options = cpr::Ssl(cpr::ssl::CaInfoBlob{std::move(pem_bundle
 cpr::Response response = cpr::Get(cpr::Url{"https://example.com"}, ssl_options);
 ```
 
-For OpenSSL builds, `cpr::ssl::CaBuffer` also accepts a PEM bundle. With this option the session borrows the buffer inside `SslOptions`. Keep that options object alive and unmodified for as long as the session can use it.
+For OpenSSL builds, `cpr::ssl::CaBuffer` also accepts a PEM bundle. The session stores its own copy of the bundle.
 
 ## Retrieving Certificate Information
 
