@@ -14,14 +14,18 @@ Here's a quick GET request:
 {% raw %}
 ```c++
 #include <cpr/cpr.h>
+#include <iostream>
 
-int main(int argc, char** argv) {
-    cpr::Response r = cpr::Get(cpr::Url{"https://api.github.com/repos/libcpr/cpr/contributors"},
-                      cpr::Authentication{"user", "pass", cpr::AuthMode::BASIC},
-                      cpr::Parameters{{"anon", "true"}, {"key", "value"}});
-    r.status_code;                  // 200
-    r.header["content-type"];       // application/json; charset=utf-8
-    r.text;                         // JSON text string
+int main() {
+    cpr::Response response = cpr::Get(
+        cpr::Url{"https://api.github.com/repos/libcpr/cpr/contributors"},
+        cpr::Parameters{{"per_page", "5"}});
+    if (response.error) {
+        std::cerr << response.error.message << '\n';
+        return 1;
+    }
+    std::cout << response.text << '\n';
+    return response.status_code == 200 ? 0 : 1;
 }
 ```
 {% endraw %}
@@ -41,7 +45,7 @@ C++ Requests currently supports:
 * Digest authentication
 * NTLM authentication
 * Connection and request timeout specification
-* Timeout for low speed connection
+* Low-speed timeouts and transfer rate limits
 * Asynchronous requests
 * :cookie: support!
 * Proxy support
@@ -52,17 +56,10 @@ C++ Requests currently supports:
 * HEAD methods
 * OPTIONS methods
 * PATCH methods
-* Thread Safe access to [libCurl](https://curl.haxx.se/libcurl/c/threadsafe.html)
-* OpenSSL and WinSSL support for HTTPS requests
+* Concurrent transfers with [separate sessions](/advanced-usage.html#thread-safety)
+* HTTPS through several libcurl TLS backends
 * Manual domain name resolution
-
-## Planned
-
-Support for the following will be forthcoming (in rough order of implementation priority):
-
-* [Streamed requests](https://github.com/libcpr/cpr/issues/25)
-
-and much more!
+* [Streaming uploads](/advanced-usage.html#streaming-multipart-uploads) and [downloads](/advanced-usage.html#download-file)
 
 ## Usage
 
@@ -76,7 +73,7 @@ Add the following to your `CMakeLists.txt`.
 ```cmake
 include(FetchContent)
 FetchContent_Declare(cpr GIT_REPOSITORY https://github.com/libcpr/cpr.git
-                         GIT_TAG 1.12.0) # Replace with your desired version from: https://github.com/libcpr/cpr/releases
+                         GIT_TAG 1.15.1) # Replace with your desired version from: https://github.com/libcpr/cpr/releases
 FetchContent_MakeAvailable(cpr)
 ```
 
@@ -86,9 +83,7 @@ This will produce the target `cpr::cpr` which you can link against the typical w
 target_link_libraries(your_target_name PRIVATE cpr::cpr)
 ```
 
-That should do it!
-There's no need to handle `libcurl` yourself. All dependencies are taken care of for you.
-All of this can be found in an example [**here**](https://github.com/libcpr/example-cmake-fetch-content).
+This example pins cpr 1.15.1. The guide marks APIs introduced after that release. By default, cpr fetches libcurl and builds it with the selected options. Install any system prerequisites listed under [Requirements](#requirements). See the [FetchContent example project](https://github.com/libcpr/example-cmake-fetch-content).
 
 #### C++ Modules
 {: #cpp-modules}
@@ -101,7 +96,7 @@ With Clang, install the matching `clang-scan-deps` and a standard library that s
 
 ##### Using FetchContent
 
-Save this `CMakeLists.txt`. It fetches the cpr revision that added modules and uses your system's libcurl development package.
+Save this `CMakeLists.txt`. It pins cpr 1.16.0, the first release with module support, and uses your system's libcurl development package.
 
 ```cmake
 cmake_minimum_required(VERSION 3.30)
@@ -113,8 +108,7 @@ set(CPR_BUILD_MODULE_EXAMPLE OFF)
 set(CPR_USE_SYSTEM_CURL ON)
 FetchContent_Declare(cpr
     GIT_REPOSITORY https://github.com/libcpr/cpr.git
-    GIT_TAG 1.16.0
-)
+    GIT_TAG 1.16.0) # Replace with your desired version from: https://github.com/libcpr/cpr/releases
 FetchContent_MakeAvailable(cpr)
 
 add_executable(get_example main.cpp)
@@ -135,8 +129,8 @@ import std;
 import cpr;
 
 int main() {
-    const auto response = cpr::Get(cpr::Url{"https://example.com"});
-    std::println("Status code: {}", response.status_code)
+    const cpr::Response response = cpr::Get(cpr::Url{"https://example.com"});
+    std::println("Status code: {}", response.status_code);
     return response.status_code == 200 ? 0 : 1;
 }
 ```
@@ -158,7 +152,9 @@ cmake --build build --parallel
 
 Run `./build/get_example` to make the request and print the HTTP status code.
 
-To read cpr's version from module code, use `cpr::CPR_VERSION_STRING` or `cpr::CPR_VERSION_HEX`. Preprocessor macros are only available through the headers.
+To read cpr's version from module code, use `cpr::CPR_VERSION_STRING` or `cpr::CPR_VERSION_HEX`. See [Version Macros](/advanced-usage.html#version-macros).
+
+To use `cpr::fs::path` with the standard filesystem backend, make the standard library declarations visible with `import std;`. If cpr was built with `CPR_USE_BOOST_FILESYSTEM`, define `BOOST_FILESYSTEM_VERSION` as `4` and include `<boost/filesystem.hpp>` before importing cpr.
 
 ##### Using an installed cpr package
 
@@ -186,7 +182,7 @@ If you prefer not to use `fetch_content`, you can download, build, and install t
 
 For `import cpr;`, follow the instructions for [using an installed cpr package](#using-an-installed-cpr-package).
 
-**Note:** this feature is feasible only if CPR_USE_SYSTEM_CURL is set. (see [#645](https://github.com/libcpr/cpr/pull/645))
+Build with `CPR_USE_SYSTEM_CURL=ON` to generate the CMake package configuration.
 ```Bash
 git clone https://github.com/libcpr/cpr.git
 cd cpr && mkdir build && cd build
@@ -194,6 +190,21 @@ cmake .. -DCPR_USE_SYSTEM_CURL=ON
 cmake --build . --parallel
 sudo cmake --install .
 ```
+
+In the consuming project, call `find_package(cpr CONFIG REQUIRED)` and link to `cpr::cpr`.
+
+#### Build Options
+
+| Option | Effect |
+| --- | --- |
+| `CPR_USE_SYSTEM_CURL` | Finds an installed libcurl and enables generation of the cpr CMake package configuration. |
+| `CPR_USE_EXISTING_CURL_TARGET` | Skips cpr's libcurl setup and uses a `CURL::libcurl` or `libcurl` target already defined by the parent project. |
+| `CPR_CURL_USE_NGHTTP2` | Added in cpr 1.16.0. Allows bundled libcurl to use nghttp2 when available. Defaults to `ON`. Set it to `OFF` to disable nghttp2. |
+| `CPR_ENABLE_INSTALL` | Generates cpr install rules. Defaults to `ON`. |
+| `CPR_ENABLE_CURL_HTTP_ONLY` | Limits bundled libcurl to HTTP and HTTPS by default. Set it to `OFF` to let libcurl build other supported protocols. |
+
+`CPR_USE_EXISTING_CURL_TARGET` takes precedence for selecting libcurl when both curl options are enabled. See also [thread pool backend selection](/advanced-usage.html#selecting-a-backend).
+
 #### Build Static Library
 As an alternative if you want to switch between a static or shared version of cpr use ['-DBUILD_SHARED_LIBS=ON/OFF'](https://cmake.org/cmake/help/latest/variable/BUILD_SHARED_LIBS.html).
 ```Bash
@@ -248,14 +259,12 @@ On macOS you may install cpr via [MacPorts.org](https://ports.macports.org/port/
 
 ## Requirements
 
-The only explicit requirements are:
-
-* A `C++17` compatible compiler such as Clang or GCC. The minimum required version of GCC is unknown, so if anyone has trouble building this library with a specific version of GCC, do let us know.
+* CMake 3.24 or newer and a C++17 compiler and standard library for the header-based API.
 * The optional `import cpr;` interface requires C++23 and a toolchain with `import std` support. See [C++ Modules](#cpp-modules) for setup instructions.
-* In case you only have a `C++11` compatible compiler available, all versions below cpr 1.9.x are for you. The 1.10.0 release of cpr switches to `C++17` as a requirement.
-* If you would like to perform https requests `OpenSSL` and its development libraries are required.
-* If you do not use the built-in version of [curl](https://github.com/curl/curl) but instead use your systems version, make sure you use a version `>= 7.71.0`. Lower versions are not supported. This means you need Debian `>= 11` or Ubuntu `>= 22.04 LTS`.
-* [`The Meson Build System`](https://mesonbuild.com/) is required build PSL from source ([PSL support for curl](https://everything.curl.dev/build/deps.html#libpsl)). For more information take a look at the `CPR_CURL_USE_LIBPSL` and `CPR_USE_SYSTEM_LIB_PSL` CMake options.
+* cpr 1.9.x and earlier support C++11. cpr 1.10.0 raised the minimum to C++17.
+* HTTPS requires a TLS-enabled libcurl. For bundled libcurl, cpr supports OpenSSL, WinSSL (Schannel on Windows), Mbed TLS, and wolfSSL. DarwinSSL (Secure Transport) is available through a compatible system libcurl or an existing curl target. Install the development libraries for the backend you select, where applicable. Set `CPR_ENABLE_SSL=OFF` for an HTTP-only build.
+* `CPR_USE_SYSTEM_CURL=ON` requires libcurl 7.64.0 or newer. The Windows/OpenSSL configuration also has a libcurl 7.71.0 requirement.
+* Building libpsl from source for bundled libcurl requires [Meson](https://mesonbuild.com/). With PSL enabled, set `CPR_USE_SYSTEM_LIB_PSL=ON` to use an installed libpsl instead. `CPR_CURL_USE_LIBPSL` controls PSL support in bundled libcurl.
 
 ### Building cpr - Using vcpkg
 
