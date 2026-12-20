@@ -17,11 +17,12 @@ CPR supports Server-Sent Events (SSE), which allows servers to push real-time up
 int main() {
     cpr::Session session;
     session.SetUrl(cpr::Url{"https://example.com/events"});
+    session.SetHeader(cpr::Header{{"Accept", "text/event-stream"}});
 
     // Set up SSE callback
     session.SetServerSentEventCallback(
         cpr::ServerSentEventCallback{
-            [](cpr::ServerSentEvent&& event, intptr_t userdata) {
+            [](cpr::ServerSentEvent&& event, intptr_t /*userdata*/) {
                 std::cout << "Event Type: " << event.event << std::endl;
                 std::cout << "Data: " << event.data << std::endl;
 
@@ -56,7 +57,7 @@ Each SSE event contains the following fields:
 ```c++
 struct ServerSentEvent {
     std::optional<std::string> id;    // Event ID for tracking/resumption
-    std::string event;                // Event type (default: "message")
+    std::string event{"message"};     // Event type
     std::string data;                 // Event data
     std::optional<size_t> retry;      // Reconnection time in milliseconds
 };
@@ -83,7 +84,7 @@ int main() {
     session.SetServerSentEventCallback(
         cpr::ServerSentEventCallback{
             [](cpr::ServerSentEvent&& event, intptr_t userdata) {
-                auto* events = reinterpret_cast<std::vector<std::string>*>(userdata);
+                std::vector<std::string>* events = reinterpret_cast<std::vector<std::string>*>(userdata);
                 events->push_back(event.data);
                 return true;
             },
@@ -102,7 +103,7 @@ int main() {
 
 ## Conditional Event Processing
 
-You can control when to stop receiving events by returning `false` from the callback:
+Return `false` from the callback to abort the transfer. CPR reports the abort as `cpr::ErrorCode::WRITE_ERROR`.
 
 {% raw %}
 ```c++
@@ -130,9 +131,15 @@ int main() {
         }
     );
 
-    session.Get();
+    cpr::Response response = session.Get();
+    const bool stopped_after_ten = event_count == 10 &&
+                                   response.error.code == cpr::ErrorCode::WRITE_ERROR;
+    if (response.error && !stopped_after_ten) {
+        std::cerr << response.error.message << '\n';
+        return 1;
+    }
 
-    std::cout << "Processed " << event_count << " events" << std::endl;
+    std::cout << "Processed " << event_count << " events\n";
 
     return 0;
 }
@@ -141,7 +148,7 @@ int main() {
 
 ## Using SetOption
 
-SSE callbacks can be set using the `SetOption` method:
+Use `Session::SetOption()` to register the callback on a session, or pass a `cpr::ServerSentEventCallback` to a free request function such as `cpr::Get()`.
 
 {% raw %}
 ```c++
@@ -193,44 +200,39 @@ session.SetServerSentEventCallback(
 
 ## Event IDs and Retry
 
-SSE events can include additional metadata:
+An `id` field identifies a position in the stream according to the server's rules. A `retry` field suggests a reconnection delay in milliseconds. CPR exposes these values on the event containing them. Your application tracks the last ID, decides whether and when to reconnect, and sets `Last-Event-ID` if the server supports resuming.
 
-- **id**: A unique identifier for the event, useful for resuming connections after a disconnect
-- **retry**: Server-suggested reconnection time in milliseconds
+Install a fresh callback for each connection so that buffered bytes from an interrupted event are discarded. This example reconnects once when it has a nonempty ID.
 
 {% raw %}
 ```c++
-std::optional<std::string> last_event_id;
+std::string last_event_id;
+cpr::Session session;
+session.SetUrl(cpr::Url{"https://example.com/events"});
+session.SetHeader(cpr::Header{{"Accept", "text/event-stream"}});
 
-session.SetServerSentEventCallback(
-    cpr::ServerSentEventCallback{
-        [](cpr::ServerSentEvent&& event, intptr_t userdata) {
-            auto* last_id = reinterpret_cast<std::optional<std::string>*>(userdata);
+const cpr::ServerSentEventCallback callback{
+    [&last_event_id](cpr::ServerSentEvent&& event, intptr_t) {
+        if (event.id) {
+            last_event_id = *event.id;
+        }
+        std::cout << "Data: " << event.data << '\n';
+        return true;
+    }};
 
-            if (event.id.has_value()) {
-                *last_id = event.id.value();
-            }
-
-            std::cout << "Data: " << event.data << std::endl;
-            return true;
-        },
-        reinterpret_cast<intptr_t>(&last_event_id)
-    }
-);
-
-session.Get();
-
-// Use last_event_id to resume from last received event if needed
-if (last_event_id.has_value()) {
-    session.SetHeader(cpr::Header{{"Last-Event-ID", last_event_id.value()}});
-    session.Get();
+session.SetServerSentEventCallback(callback);
+cpr::Response response = session.Get();
+if (!last_event_id.empty()) {
+    session.UpdateHeader(cpr::Header{{"Last-Event-ID", last_event_id}});
+    session.SetServerSentEventCallback(callback); // Copies the callback with an empty parser.
+    response = session.Get();
 }
 ```
 {% endraw %}
 
 ## SSE Format
 
-Server-Sent Events follow this text-based format according to the [HTML5 specification](https://html.spec.whatwg.org/multipage/server-sent-events.html):
+An SSE stream contains fields followed by a blank line. The [HTML standard](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream) defines the wire format.
 
 ```
 event: custom
@@ -241,19 +243,14 @@ data: Second line of data
 
 ```
 
-- Each event is separated by a blank line (`\n\n`)
-- Multiple `data:` fields are concatenated with newlines
-- Lines starting with `:` are comments and are ignored
-- Events without data are ignored
+CPR accepts LF and CRLF line endings and ignores comment lines that begin with `:`. It joins data lines with newlines once the data buffer contains text and dispatches events with nonempty data. For example, a block containing only an empty `data:` field is dropped, and a leading empty data line is omitted.
+
+The parser resets event fields at each blank line. In particular, ID and retry values on a metadata-only block are discarded, and those values are absent on subsequent events unless sent again. CPR accepts a leading nonnegative integer for `retry`. These details differ from the browser [EventSource parsing rules](https://html.spec.whatwg.org/multipage/server-sent-events.html#interpreting-an-event-stream).
 
 ## Important Notes
 
-- **Mutual Exclusivity**: SSE callbacks are mutually exclusive with regular `WriteCallback`. If you set an SSE callback, don't set a write callback and vice versa.
-- **Callback Invocation**: The callback is invoked for each complete SSE event as it's received from the server.
-- **Stopping Reception**: Return `false` from the callback to stop receiving events and close the connection.
-- **Comment Handling**: Comments (lines starting with `:`) are automatically ignored per the SSE specification.
-- **Empty Data**: Events without data fields are ignored per the SSE specification.
-- **Buffering**: The parser correctly handles chunked data, so events can arrive in multiple chunks and will be properly assembled.
+- Set one body callback per request. `ServerSentEventCallback` and `WriteCallback` use the same libcurl callback slot.
+- CPR sends response body chunks to the SSE parser and leaves `Response::text` empty. The parser buffers partial lines across chunks. Use the callback with endpoints that return `text/event-stream`. CPR passes the body to the parser regardless of the response content type.
 
 ## Common Use Cases
 

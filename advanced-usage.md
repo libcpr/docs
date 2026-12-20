@@ -4,41 +4,14 @@ title: cpr - Advanced Usage
 ---
 
 ## Version Macros
-CPR exposes a couple of preprocessor macros with version information.
 
-{% raw %}
-```c++
-/**
- * CPR version as a string.
- **/
-#define CPR_VERSION "1.7.0"
+The generated `<cpr/cprver.h>` header provides `CPR_VERSION` as a string and `CPR_VERSION_MAJOR`, `CPR_VERSION_MINOR`, and `CPR_VERSION_PATCH` as integers. `CPR_VERSION_NUM` packs those three components into a hexadecimal integer in the form `0xAABBCC`. For example, `0x010F01` represents cpr 1.15.1.
 
-/**
- * CPR version split up into parts.
- **/
-#define CPR_VERSION_MAJOR 1
-#define CPR_VERSION_MINOR 7
-#define CPR_VERSION_PATCH 0
-
-/**
- * CPR version as a single hex digit.
- * it can be split up into three parts:
- * 0xAABBCC
- * AA: The current CPR major version number in a hex format.
- * BB: The current CPR minor version number in a hex format.
- * CC: The current CPR patch version number in a hex format.
- *
- * Examples:
- * '0x010702' -> 01.07.02 -> CPR_VERSION: 1.7.2
- * '0xA13722' -> A1.37.22 -> CPR_VERSION: 161.55.34
- **/
-#define CPR_VERSION_NUM 0x010702
-```
-{% endraw %}
+Starting with cpr 1.16.0, both the headers and `import cpr;` expose `cpr::CPR_VERSION_STRING`, `cpr::CPR_VERSION_HEX`, and `cpr::CPR_VERSION_MAJOR_NUM`, `cpr::CPR_VERSION_MINOR_NUM`, and `cpr::CPR_VERSION_PATCH_NUM`. Use the header macros for preprocessor checks and the typed constants from module code.
 
 ## Response Objects
 
-`Response` objects are bags of data. Their sole purpose is to give the client information at the end of a request -- there's nothing in the API that uses a `Response` after it gets back to you. This reasoning drove the decision to make the member fields of the response public and mutable.
+`cpr::Response` holds the results of a request. Its data fields are public and mutable.
 
 A `Response` has these fields and methods:
 
@@ -49,7 +22,7 @@ std::string text;               // The body of the HTTP response
 Header header;                  // A map-like collection of the header fields
 Url url;                        // The effective URL of the ultimate request
 double elapsed;                 // The total time of the request in seconds
-Cookies cookies;                // A vector-like collection of cookies returned in the request
+Cookies cookies;                // Cookies obtained from the session's cookie store
 Error error;                    // An error object containing the error code and a message
 std::string raw_header;         // The raw header string
 std::string status_line;        // The status line of the response
@@ -57,19 +30,21 @@ std::string reason;             // The reason for the status code
 cpr_off_t uploaded_bytes;       // How many bytes have been sent to the server
 cpr_off_t downloaded_bytes;     // How many bytes have been received from the server
 long redirect_count;            // How many redirects occurred
+std::string primary_ip;         // IP address of the connected peer, when available
+std::uint16_t primary_port;     // Port of the connected peer, when available
 
-std::vector<CertInfo> GetCertInfos(); // Returns a vector of certificate information objects (HTTPS only)
+std::vector<CertInfo> GetCertInfos() const; // Certificate details for a supported TLS backend
 ```
 {% endraw %}
 
-and they're dead simple to access:
+Check `error` for transfer failures before interpreting the HTTP status code. An HTTP error such as 404 can arrive in a successful transfer.
 
 {% raw %}
 ```c++
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/get"});
-if(r.status_code == 0)
+cpr::Response r = cpr::Get(cpr::Url{"https://httpbin.org/get"});
+if (r.error) {
     std::cerr << r.error.message << std::endl;
-else if (r.status_code >= 400) {
+} else if (r.status_code >= 400) {
     std::cerr << "Error [" << r.status_code << "] making request" << std::endl;
 } else {
     std::cout << "Request took " << r.elapsed << std::endl;
@@ -77,6 +52,8 @@ else if (r.status_code >= 400) {
 }
 ```
 {% endraw %}
+
+Starting with cpr 1.16.0, use `cpr::to_string(r.error.code)` to log the symbolic error code alongside its message.
 
 The `Header` is essentially a map with an important modification. Its keys are case insensitive as required by [RFC 7230](http://tools.ietf.org/html/rfc7230#section-3.2):
 
@@ -93,7 +70,7 @@ On the other hand, Cookies are accessed through a vector-like interface, and you
 
 ```c++
 cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/cookies/set?cookies=yummy"});
-for(const auto &cookie : r.cookies) {
+for (const cpr::Cookie& cookie : r.cookies) {
     std::cout << cookie.GetDomain() << ":";
     std::cout << cookie.IsIncludingSubdomains() << ":";
     std::cout << cookie.GetPath() << ":";
@@ -105,8 +82,6 @@ for(const auto &cookie : r.cookies) {
     // www.httpbin.org:0:/:0:Thu, 01 Jan 1970 00:00:00 GMT:cookies:yummy
 }
 ```
-
-As you can see, the `Response` object is completely transparent. All of its data fields are accessible at all times, and since its only useful to you insofar as it has information to communicate, you can let it fall out of scope safely when you're done with it.
 
 ## Request Headers
 
@@ -128,7 +103,7 @@ std::cout << r.text << std::endl;
 ```
 {% endraw %}
 
-Furthermore, it is even possible to set several header parameters from different sources. For example, this is helpful when injecting header parameters into the request from different helpers:
+The free request functions can merge multiple `Header` options when each is passed as a temporary or moved value. A later merged header overrides a matching name case-insensitively. A header passed as an lvalue replaces earlier headers. To merge a named header while keeping the original, pass a copy with `cpr::Header{headers}`.
 
 {% raw %}
 ```c++
@@ -138,9 +113,7 @@ cpr::Response myGet(Ts&& ...ts) {
            cpr::Header{{"Authorization", "token"}});
 }
 
-...
-
-cpr::Response r = cpr::myGet(cpr::Url{"http://www.httpbin.org/headers"},
+cpr::Response r = myGet(cpr::Url{"http://www.httpbin.org/headers"},
                   cpr::Header{{"accept", "application/json"}});
 std::cout << r.text << std::endl;
 
@@ -167,7 +140,7 @@ cpr::Multipart multipart = cpr::Multipart{{"multipart-key", "multipart-value"}};
 ```
 {% endraw %}
 
-This isn't an accident -- all of these are map-like objects and their syntax is identical because their semantics depends entirely on the object type. Additionally, it's practical to have `Parameters`, `Payload`, and `Multipart` be swappable because APIs sometimes don't strictly differentiate between them.
+`Header` is a case-insensitive map. `Parameters`, `Payload`, and `Multipart` accept lists of entries. Use `Parameters` for the query string, `Payload` for URL-encoded form data, and `Multipart` for a multipart form body.
 
 ## Session Objects
 
@@ -194,6 +167,18 @@ std::cout << new_r.url << std::endl;    // Prints http://www.httpbin.org/get?key
 ```
 {% endraw %}
 
+`SetParameters()` replaces the session's query parameters. Starting with cpr 1.16.0, use `AddUrlParameter()` to append a single parameter. It preserves insertion order and allows repeated keys.
+
+{% raw %}
+```c++
+cpr::Session session;
+session.SetUrl(cpr::Url{"https://httpbin.org/get"});
+session.SetParameters(cpr::Parameters{{"tag", "cpp"}});
+session.AddUrlParameter({"tag", "http"});
+std::cout << session.GetFullRequestUrl() << '\n'; // https://httpbin.org/get?tag=cpp&tag=http
+```
+{% endraw %}
+
 `Session`'s state also includes any custom headers and content being sent. Once you performed a request both will be re-attached to any subsequent request. Resending the body can be prevented by a call to `RemoveContent()`, while headers can also be deleted manually:
 
 {% raw %}
@@ -202,20 +187,19 @@ cpr::Url getUrl = cpr::Url{"http://www.httpbin.org/get"};
 cpr::Url postUrl = cpr::Url{"http://www.httpbin.org/post"};
 cpr::Session session;
 session.SetUrl(postUrl);
-session.SetHeader(Header{{"My-Custom-Header", "hello"}, {"Content-Type", "application/json"}});
-session.SetBody(Body{"x=5"});
+session.SetHeader(cpr::Header{{"My-Custom-Header", "hello"}, {"Content-Type", "application/json"}});
+session.SetBody(cpr::Body{R"({"x": 5})"});
 
 cpr::Response postResponse = session.Post();
 std::cout << postResponse.text << std::endl;
-// [...] "headers": " My-Custom-Header": " hello", "Content-Type": "application/json" [...] "data": "x=5"
+// The request sends both headers and the JSON body.
 
 session.RemoveContent();                    // don't send a body in next request
-auto& headers = session.GetHeader();        // also don't send unnecessary headers
+cpr::Header& headers = session.GetHeader(); // also don't send unnecessary headers
 headers.erase("content-type");              // headers interface is case-insensitive
 session.SetUrl(getUrl);
-cpr::Response getResponse = session.Get();  // equivalent to cpr::Get(getUrl);
+cpr::Response getResponse = session.Get();  // My-Custom-Header is still set.
 std::cout << getResponse.text << std::endl;
-// [...] "headers": " My-Custom-Header": " hello", [...] /* no data */
 ```
 {% endraw %}
 
@@ -247,7 +231,7 @@ cpr::Response r = session.Get();
 ```
 {% endraw %}
 
-This is important, so it bears emphasizing: *for each configuration option (like `Url`, `Parameters`), there's a corresponding method `Set<ObjectName>` and a `SetOption(<Object>)`*. The second interface is to facilitate the template metaprogramming magic that lets the API expose order-less methods.
+Most request options have both a named setter and a `SetOption()` overload. The free request functions use `SetOption()` to apply their arguments. For session headers, `SetHeader()` replaces the entire set, and `UpdateHeader()` merges entries into it.
 
 The key to all of this is actually the way [libcurl](http://curl.haxx.se/libcurl/) is designed. It uses a somewhat [policy-based design](https://en.wikipedia.org/wiki/Policy-based_design) that relies on configuring a single library object (the `curl` handle). Each option configured into that object changes its behavior in mostly orthogonal ways.
 
@@ -278,11 +262,7 @@ cpr::Response response = session.Complete(curl_result);
 
 ### Thread Safety
 
-A `cpr::Session` object by default is not thread safe, meaning you are not allowed to set multiple options (e.g. `SetBody(..)`, `SetHeader(..)`) in parallel.
-Preparing and executing a web request needs to be done sequentially, but not single threaded.
-
-To further exploit parallelism and take advantage of reusing `cpr::Session` objects take a look at the asynchronous `cpr::Session` interface (e.g. `cpr::AsyncResponse asyncResponse = session.GetAsync();`).
-Internally [`cpr::ThreadPool`](#thread-pool) gets used for this, handling all requests (Ref: [Asynchronous Requests](#asynchronous-requests)).
+Use each `cpr::Session` sequentially. Once you start a request, wait for it to finish before changing options, inspecting the session, or starting another request on it. This also applies while a session's async request is queued or running. Use separate sessions or [free asynchronous request functions](#asynchronous-requests) for concurrent requests.
 
 ## Connection Pool
 
@@ -328,11 +308,10 @@ With this setting, you could avoid unexpected compression schemes or use the des
 
 {% raw %}
 ```c++
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/get"},
-                  cpr::AcceptEncoding{{cpr::AcceptEncodingMethods::deflate, cpr::AcceptEncodingMethods::gzip, cpr::AcceptEncodingMethods::zlib}});
-// or you could specify specific schemes with the customized string
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/get"},
-                  cpr::AcceptEncoding{{"deflate", "gzip", "zlib"}});
+cpr::Url url{"https://httpbin.org/get"};
+cpr::Response from_enum = cpr::Get(
+    url, cpr::AcceptEncoding{cpr::AcceptEncodingMethods::deflate, cpr::AcceptEncodingMethods::gzip});
+cpr::Response from_strings = cpr::Get(url, cpr::AcceptEncoding{"deflate", "gzip"});
 ```
 {% endraw %}
 
@@ -340,15 +319,13 @@ Also, you could use `cpr::Session` to make the connection stateful:
 
 {% raw %}
 ```c++
-cpr::Url url{server->GetBaseUrl() + "/check_accept_encoding.html"};
 cpr::Session session;
-session.SetUrl(url);
+session.SetUrl(cpr::Url{"https://httpbin.org/get"});
 
-session.SetAcceptEncoding({{cpr::AcceptEncodingMethods::deflate, cpr::AcceptEncodingMethods::gzip, cpr::AcceptEncodingMethods::zlib}});
-// or you could specify specific schemes with the customized string
-session.SetAcceptEncoding({{"deflate", "gzip", "zlib"}});
+session.SetAcceptEncoding(cpr::AcceptEncoding{cpr::AcceptEncodingMethods::deflate,
+                                             cpr::AcceptEncodingMethods::gzip});
 
-Response response = session.Get();
+cpr::Response response = session.Get();
 ```
 {% endraw %}
 
@@ -370,36 +347,14 @@ session.SetAcceptEncoding(cpr::AcceptEncoding{});
 
 ### Disabling the `Accept-Encoding` Header
 
-By default `cpr` and therefore `libcurl` will always include an `Accept-Encoding` header. To disable this behavior one can simply pass the `cpr::AcceptEncodingMethods::disabled` or `"disabled"` directly as a `std::string` to `cpr::AcceptEncoding`.
-
-> ⚠️ **WARNING**<br>
-> Including `cpr::AcceptEncodingMethods::disabled` or `"disabled"` does not allow any other values/encodings to be passed to `cpr::AcceptEncoding`!<br>
-> If you ignore this a `std::invalid_argument` exception wil be thrown during session establishment.
+Pass `cpr::AcceptEncodingMethods::disabled` or `"disabled"` as the sole value to stop libcurl from adding the `Accept-Encoding` header and turning on automatic content decoding. A manually supplied header is still sent. Combining `disabled` with another encoding throws `std::invalid_argument` during request preparation.
 
 {% raw %}
 ```c++
 cpr::Session session;
-session.SetUrl("https://example.com");
-session.SetAcceptEncoding({AcceptEncodingMethods::disabled}); // Disable setting the `Accept-Encoding` header
-Response response = session.Get();
-```
-{% endraw %}
-
-{% raw %}
-```c++
-cpr::Session session;
-session.SetUrl("https://example.com");
-session.SetAcceptEncoding({"disabled"}); // Disable setting the `Accept-Encoding` header
-Response response = session.Get();
-```
-{% endraw %}
-
-{% raw %}
-```c++
-cpr::Session session;
-session.SetUrl("https://example.com");
-session.SetAcceptEncoding({AcceptEncodingMethods::disabled, AcceptEncodingMethods::deflate});
-Response response = session.Get(); // An exception of type `std::invalid_argument` will be thrown here since multiple values are passed to `AcceptEncoding` where one of them is `disabled`
+session.SetUrl(cpr::Url{"https://example.com"});
+session.SetAcceptEncoding(cpr::AcceptEncoding{cpr::AcceptEncodingMethods::disabled});
+cpr::Response response = session.Get();
 ```
 {% endraw %}
 
@@ -407,19 +362,14 @@ For more information, please refer to [HTTP compression - Wikipedia](https://en.
 
 ## Large Requests
 
-In case you need to send a large body request or send it multiple times even to different destinations, you may instruct underlying
-CURL not to copy bodies internally for requests. To achieve that you may use `cpr::BodyView` - non-owning analogue of `cpr::Body`.
-Also, you must guarantee that body content wrapped by `cpr::BodyView` will exist until end of request.
+Use `cpr::BodyView` to send bytes you already own without copying them into CPR or libcurl. Keep the underlying storage alive and unmodified until every request using it completes, including async requests.
 
 {% raw %}
 ```c++
-std::vector<char> body = ...;
-cpr::Response r1 = cpr::Post(cpr::Url{"https://xxx/postSomethingUseful"},
-                   cpr::BodyView{{body.data(), body.size()}});   // Send external body content to first destination without copying it internally.
-                   
-cpr::Response r2 = cpr::Post(cpr::Url{"https://yyy/postSomethingMoreUseful"},
-                   cpr::BodyView{{body.data(), body.size()}});   // Send exactly same body content to another destination, still no copyting.
-// You are responsible to keep "body" content valid until both requests are done. Same goes to async requests.
+const std::string body = "data to upload";
+const cpr::BodyView view{std::string_view{body}};
+cpr::Response first = cpr::Post(cpr::Url{"https://httpbin.org/post"}, view);
+cpr::Response second = cpr::Post(cpr::Url{"https://httpbin.org/post"}, view);
 ```
 {% endraw %}
 
@@ -431,32 +381,37 @@ CPR generates the multipart boundaries and the request's `Content-Type` header. 
 
 ### Streaming a File
 
-The following example opens a file with its native filesystem path and captures the stream by owning value. With the default `std::filesystem` backend, this also allows Unicode filenames on Windows without asking libcurl to open the path.
+The following example uses the standard filesystem backend. It opens the file with its native path and captures a shared pointer to the stream. This also supports Unicode paths on Windows.
 
 {% raw %}
 ```c++
 #include <cpr/cpr.h>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
-cpr::Response Upload(const cpr::Url& url, const cpr::fs::path& path) {
+cpr::Response Upload(const cpr::Url& url, const std::filesystem::path& path) {
     // The native filesystem path lets the C++ library open Unicode Windows paths.
     std::shared_ptr<std::ifstream> file = std::make_shared<std::ifstream>(path, std::ios::binary);
     if (!file->is_open()) {
         throw std::runtime_error("Cannot open upload file");
     }
 
+    // u8string() returns std::string in C++17 and std::u8string in C++20 and later.
+    const auto utf8_filename = path.filename().u8string();
     cpr::MultipartStream stream{
         cpr::ReadCallback{
-            static_cast<cpr::cpr_off_t>(cpr::fs::file_size(path)),
+            static_cast<cpr::cpr_off_t>(std::filesystem::file_size(path)),
             [file](char* buffer, size_t& size, intptr_t) {
                 file->read(buffer, static_cast<std::streamsize>(size));
                 size = static_cast<size_t>(file->gcount());
                 return !file->bad() && (!file->fail() || file->eof());
             }},
-        path.filename().u8string(),
+        std::string(utf8_filename.begin(), utf8_filename.end()),
         [file](cpr::cpr_off_t offset, int origin) {
             if (origin != SEEK_SET || offset < 0) {
                 return false;
@@ -467,8 +422,8 @@ cpr::Response Upload(const cpr::Url& url, const cpr::fs::path& path) {
         }};
 
     return cpr::Post(url, cpr::Multipart{
-        {cpr::Part{"description", "An uploaded file"},
-         cpr::Part{"file", std::move(stream), "application/octet-stream"}}});
+        cpr::Part{"description", "An uploaded file"},
+        cpr::Part{"file", std::move(stream), "application/octet-stream"}});
 }
 ```
 {% endraw %}
@@ -512,7 +467,7 @@ cpr::Response r = cpr::Get(cpr::Url{"http://xxx/file"},
 Making an asynchronous request uses a similar but separate interface:
 
 ```c++
-AsyncResponse fr = cpr::GetAsync(cpr::Url{"http://www.httpbin.org/get"});
+cpr::AsyncResponse fr = cpr::GetAsync(cpr::Url{"http://www.httpbin.org/get"});
 // Sometime later...
 cpr::Response r = fr.get(); // This blocks until the request is complete
 std::cout << r.text << std::endl;
@@ -544,34 +499,35 @@ for (cpr::AsyncResponse& ar: container) {
 ```
 {% endraw %}
 
-Alternatively, you can use the  `Multi<method>Async` to bundle multiple requests and execute them in parallel. The requests' parameters are delivered as positional arguments to an async method of your choice, packed in `std::tuple` or `std::array`s, just like the `Multi<method>` API functions. `MultiAsync` makes use of `cpr`'s threadpool-based parallelism, and also offers the capability to **cancel transactions** while they are underway. Here's an example:
+The `Multi<method>Async` functions submit a batch of requests to the shared thread pool. Pass one tuple of options per request. A homogeneous `std::array` also works. The returned wrappers let you request cancellation of queued or active transfers.
 
 {% raw %}
 ```c++
-// The second template parameter denotes a cancellable transaction
-using AsyncResC = cpr::AsyncWrapper<Response, true>;
-
-cpr::Url postUrl{"http://www.httpbin.org/post"};
-std::vector<AsyncResC>responses{MultiPostAsync(
+cpr::Url post_url{"https://httpbin.org/post"};
+std::vector<cpr::AsyncWrapper<cpr::Response, true>> responses = cpr::MultiPostAsync(
     std::tuple{post_url, cpr::Payload{{"name", "Alice"}}},
-    std::tuple{post_url, cpr::Payload{{"role", "admin"}}}
-    // ...
-)};
-// If the first transaction isn't completed within 10 ms, we'd like to cancel all of them
-bool all_cancelled{false};
-if(responses.at(0).wait_for(std::chrono::milliseconds(10)) == std::future_status::timeout) {
-    all_cancelled = true;
-    for(AsyncResC& res: responses) {
-        all_cancelled &= (res.Cancel() == CancellationResult::success);
+    std::tuple{post_url, cpr::Payload{{"role", "admin"}}});
+
+if (responses.front().wait_for(std::chrono::milliseconds{10}) == std::future_status::timeout) {
+    for (cpr::AsyncWrapper<cpr::Response, true>& pending : responses) {
+        if (pending.wait_for(std::chrono::milliseconds{0}) == std::future_status::timeout) {
+            (void) pending.Cancel();
+        }
     }
 }
-// If not cancelled, process results
+
+for (cpr::AsyncWrapper<cpr::Response, true>& pending : responses) {
+    if (pending.valid()) {
+        std::cout << pending.get().status_code << '\n';
+    }
+}
 ```
 {% endraw %}
 
+`Cancel()` signals a cancellation request and returns without waiting for the transfer to stop. If a transfer has already reached the server, cancellation cannot undo its effects. Calling `get()` or `wait()` on a cancelled wrapper throws `std::logic_error`.
 
 Asynchronous requests can also be performed using a `cpr::Session` object. It is important to note that the asynchronous request is performed directly on the session object, modifying it in the process.
-To ensure that the lifetime of the session is properly extended, the session object used **must be** managed by a `std::shared_ptr`. This restriction is necessary because the implementation uses `std::shared_from_this` to pass a pointer to the asynchronous lambda function which would otherwise throw a `std::bad_weak_ptr` exception.
+Create the session with `std::make_shared<cpr::Session>()` so the pending task can keep it alive. Wait for the result before using the same session again.
 Here is an example for an asynchronous get request which uses a session object:
 
 {% raw %}
@@ -585,7 +541,7 @@ std::cout << r.text << std::endl;
 ```
 {% endraw %}
 
-Asynchronous requests run on the shared [thread pool](#thread-pool). Request options are copied or moved into the queued task so they remain alive until execution finishes. Keep objects referenced by callbacks or lambda captures alive until the task completes. The generic `cpr::async()` and `cpr::ThreadPool::Submit()` interfaces also support `std::ref()` for explicitly borrowed arguments.
+Asynchronous HTTP methods, multi-async requests, and session async downloads use the shared [thread pool](#thread-pool). The free `cpr::DownloadAsync(path, ...)` runs through `std::async`. Free request functions copy or move request options into the task. Keep objects borrowed by those options, such as a `BodyView` or a reference captured by a callback, alive until the task completes. The generic `cpr::async()` and `cpr::ThreadPool::Submit()` interfaces also support `std::ref()` for explicitly borrowed arguments.
 
 ## Asynchronous Callbacks
 
@@ -594,7 +550,7 @@ C++ Requests also supports a callback interface for asynchronous requests. Using
 Here's a simple example:
 
 ```c++
-auto future_text = cpr::GetCallback([](cpr::Response r) {
+cpr::AsyncWrapper<std::string, true> future_text = cpr::GetCallback([](cpr::Response r) {
         return r.text;
     }, cpr::Url{"http://www.httpbin.org/get"});
 // Sometime later
@@ -610,13 +566,13 @@ There are a couple of key features to point out here:
 
 Additionally, you can enforce immutability of the `Response` simply with a `const Response&` parameter instead of `Response`.
 
-As with asynchronous requests, asynchronous callbacks can also be used on a shared pointer of a `cpr::Session` object. This **must be** a `std::shared_ptr`, since the implementation uses `std::shared_from_this` which would otherwise throw a `std::bad_weak_ptr` exception. The usage is similar to the use without a session object:
+To use asynchronous callbacks on a session, create the session with `std::make_shared<cpr::Session>()` so the task can keep it alive.
 {% raw %}
 ```c++
 std::shared_ptr<cpr::Session> session = std::make_shared<cpr::Session>();
 cpr::Url url = cpr::Url{"http://www.httpbin.org/get"};
 session->SetUrl(url);
-auto future_text = session->GetCallback([](Response r) {
+cpr::AsyncWrapper<std::string> future_text = session->GetCallback([](cpr::Response r) {
         return r.text;
     });
 // Sometime later
@@ -656,7 +612,7 @@ The default minimum is zero. The default maximum is `std::thread::hardware_concu
 #include <cpr/async.h>
 
 cpr::async::startup(1, 8);
-auto* pool = cpr::GlobalThreadPool::GetInstance();
+cpr::GlobalThreadPool* pool = cpr::GlobalThreadPool::GetInstance();
 
 // Update both limits together, avoiding invalid intermediate values.
 pool->SetThreadCounts(2, 4);
@@ -689,9 +645,10 @@ For owned workers, the current count includes active and idle workers and can te
 
 ```c++
 #include <cpr/threadpool.h>
+#include <future>
 
 cpr::ThreadPool pool(0, 4);
-auto result = pool.Submit([](int value) { return value * 2; }, 21);
+std::future<int> result = pool.Submit([](int value) { return value * 2; }, 21);
 int value = result.get(); // 42
 pool.Wait();
 ```
@@ -706,13 +663,14 @@ Use `cpr::async(fn, args...)` to submit a generic task to the global pool and re
 
 ```c++
 #include <cpr/threadpool.h>
+#include <future>
 #include <iostream>
 
 cpr::ThreadPool pool(0, 4);
 pool.Stop();
 
 // This task stays queued until Start().
-auto result = pool.Submit([] { return 42; });
+std::future<int> result = pool.Submit([] { return 42; });
 pool.Start();
 std::cout << result.get() << '\n';
 pool.Wait();
@@ -737,7 +695,7 @@ int main() {
     boost::asio::io_context context;
     cpr::async::startup(context, 0, 4);
     // Alternatively: cpr::GlobalThreadPool::GetInstance(context);
-    auto result = cpr::async([] { return 42; });
+    cpr::AsyncWrapper<int> result = cpr::async([] { return 42; });
     context.run();
     int value = result.get();
     cpr::async::cleanup(); // Destroy the global pool before context.
@@ -762,33 +720,30 @@ The context choice is fixed on first initialization. Reusing the same context re
 
 ## Setting a Timeout
 
-It's possible to set a timeout for your request if you have strict timing requirements:
+Use `cpr::Timeout` to limit the entire transfer and `cpr::ConnectTimeout` to limit the connection phase. Both accept a millisecond count or a `std::chrono::milliseconds` duration. Use `cpr::LowSpeed` to abort a transfer whose average speed remains below a threshold in bytes per second for a specified duration.
 
 ```c++
-#include <assert.h>
-
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/get"},
-                  cpr::Timeout{1000}); // Let's hope we aren't using Time Warner Cable
-assert(r.elapsed <= 1); // Less than one second should have elapsed
-```
-
-For the sake of simplicity, the duration can also be specified via `std::chrono_literal`:
-```c++
-#include <cassert>
 #include <chrono>
+#include <cpr/cpr.h>
 
 using namespace std::chrono_literals;
 
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/get"},
-                  cpr::Timeout{1s}); // Let's hope we aren't using Time Warner Cable
-assert(r.elapsed <= 1); // Less than one second should have elapsed
+cpr::Response response = cpr::Get(
+    cpr::Url{"https://httpbin.org/get"},
+    cpr::Timeout{10s},
+    cpr::ConnectTimeout{2s},
+    cpr::LowSpeed{128, 5s});
 ```
 
-Setting the `Timeout` option sets the maximum allowed time the transfer operation can take. Since C++ Requests is built on top of libcurl, it's important to know what setting this `Timeout` does to the request. You can find more information about the specific libcurl option [here](http://curl.haxx.se/libcurl/c/CURLOPT_TIMEOUT_MS.html).
+Check for `cpr::ErrorCode::OPERATION_TIMEDOUT` in `response.error.code`. See libcurl's [transfer timeout](https://curl.se/libcurl/c/CURLOPT_TIMEOUT_MS.html), [connect timeout](https://curl.se/libcurl/c/CURLOPT_CONNECTTIMEOUT_MS.html), and [low-speed timeout](https://curl.se/libcurl/c/CURLOPT_LOW_SPEED_TIME.html) options.
+
+## Transfer Rate Limits
+
+`cpr::LimitRate{download, upload}` sets separate download and upload limits in bytes per second. A zero value leaves that direction unlimited. For example, `cpr::LimitRate{128 * 1024, 0}` limits downloads to 128 KiB/s. Use it as a request option or call `Session::SetLimitRate()`.
 
 ## Setting Callbacks
 
-You can optionally set callbacks for a request. Currently, there is support for read, header, write, progress, and debug callbacks.
+CPR supports read, header, write, progress, and debug callbacks. See [Server-Sent Events](/sse.html) for the event-stream callback.
 
 ### ReadCallback
 
@@ -801,8 +756,7 @@ The callback signature looks like this.
 ```
 
 Provide the callback with the ReadCallback options object.  Only one read callback may be set.
-When called, `length` is the length of `buffer`.  `buffer` should be filled with data, and `length` updated to how much was filled.
-Return `true` on success, or `false` to **cancel** the transfer.
+On entry, `length` is the buffer capacity. Fill the buffer and set `length` to the number of bytes written. Return `true` with `length` set to zero at end of input. Return `false` to cancel the transfer. Construct `ReadCallback` with a byte count if you know the input size.
 
 For callbacks that supply individual parts of a multipart upload, see [Streaming Multipart Uploads](#streaming-multipart-uploads).
 
@@ -814,7 +768,7 @@ This includes empty lines and the `HTTP` status line.  `\r\n` endings are preser
 The callback signature looks like this.
 
 ```c++
-  bool headerCallback(const std::string_view & data, intptr_t userdata);
+  bool headerCallback(std::string_view data, intptr_t userdata);
 ```
 
 Provide the callback with the HeaderCallback options object.  Only one header callback may be set.
@@ -829,7 +783,7 @@ You could buffer data in your own way, or write every chunk immediately out to s
 The callback signature looks like this.
 
 ```c++
-  bool writeCallback(const std::string_view & data, intptr_t userdata);
+  bool writeCallback(std::string_view data, intptr_t userdata);
 ```
 
 Provide the callback with the WriteCallback options object.  Only one write callback may be set.
@@ -843,7 +797,8 @@ While data is being transferred it will be called very frequently, and during sl
 The callback signature looks like this.
 
 ```c++
-  bool progressCallback(cpr_off_t downloadTotal, cpr_off_t downloadNow, cpr_off_t uploadTotal, cpr_off_t uploadNow, intptr_t userdata);
+  bool progressCallback(cpr::cpr_pf_arg_t downloadTotal, cpr::cpr_pf_arg_t downloadNow,
+                        cpr::cpr_pf_arg_t uploadTotal, cpr::cpr_pf_arg_t uploadNow, intptr_t userdata);
 ```
 
 The values are in bytes.  Return `true` to continue the transfer, and `false` to **cancel** it.
@@ -853,7 +808,7 @@ Here is an example of using the callback.
 ```c++
 int main(int argc, char** argv) {
     cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/get"},
-                      cpr::ProgressCallback([&](cpr_off_t downloadTotal, cpr_off_t downloadNow, cpr_off_t uploadTotal, cpr_off_t uploadNow, intptr_t userdata) -> bool
+                      cpr::ProgressCallback([](cpr::cpr_pf_arg_t downloadTotal, cpr::cpr_pf_arg_t downloadNow, cpr::cpr_pf_arg_t, cpr::cpr_pf_arg_t, intptr_t) -> bool
     {
         std::cout << "Downloaded " << downloadNow << " / " << downloadTotal << " bytes." << std::endl;
         return true;
@@ -869,19 +824,10 @@ This is called by `libcurl` for verbose debugging information, including all dat
 The callback signature looks like this.
 
 ```c++
-  enum class DebugCallback::InfoType {
-    TEXT = 0,
-    HEADER_IN = 1,
-    HEADER_OUT = 2,
-    DATA_IN = 3,
-    DATA_OUT = 4,
-    SSL_DATA_IN = 5,
-    SSL_DATA_OUT = 6,
-  };
-  void debugCallback(DebugCallback::InfoType type, std::string data, intptr_t userdata);
+  void debugCallback(cpr::DebugCallback::InfoType type, std::string_view data, intptr_t userdata);
 ```
 
-`type` represents the type of the content, whereas `data` contains the content itself.  Debug messages have type `TEXT`.
+`InfoType` distinguishes debug text (`TEXT`), incoming and outgoing headers (`HEADER_IN`, `HEADER_OUT`), body data (`DATA_IN`, `DATA_OUT`), and TLS data (`SSL_DATA_IN`, `SSL_DATA_OUT`). Copy the data if you need it after the callback returns. `cpr::Verbose{true}` enables libcurl's verbose output without a custom callback.
 
 
 ## Using Proxies
@@ -902,7 +848,7 @@ It doesn't look immediately useful to have `Proxies` behave like a map, but when
 ```c++
 cpr::Session session;
 session.SetProxies({{"http", "http://www.fakeproxy.com"},
-                    {"https", "http://www.anotherproxy.com"}})
+                    {"https", "http://www.anotherproxy.com"}});
 session.SetUrl("http://www.httpbin.org/get");
 {
     cpr::Response r = session.Get();
@@ -920,13 +866,13 @@ session.SetUrl("https://www.httpbin.org/get");
 
 Setting `Proxies` on a `Session` lets you intelligently route requests using different protocols through different proxies without having to respecify anything but the request `Url`.
 
-Sometimes a proxy requires authentication, and now that we are used to map-like objects - you know the drill. Proxy username/password pairs must be URL encoded, so we need to take care of that.
+For an authenticated proxy, pass the username and password to `cpr::EncodedAuthentication`. It applies URL encoding and gives the result to `ProxyAuthentication`, keyed by the request protocol.
 
 {% raw %}
 ```c++
 cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/get"},
                   cpr::Proxies{{"http", "http://www.fake_auth_proxy.com"}},
-                  cpr::ProxyAuthentication{{"http", EncodedAuthentiction{"user", "pass"}}});
+                  cpr::ProxyAuthentication{{"http", cpr::EncodedAuthentication{"user", "pass"}}});
 std::cout << r.text << std::endl;
 /*
  * {
@@ -940,39 +886,22 @@ std::cout << r.text << std::endl;
 ```
 {% endraw %}
 
-Use `Proxies{{"no_proxy": "myhost.com"}}` or `Proxies{{"no_proxy": ""}}` to override corresponding NO_PROXY environment variable settings.
+Set the `"no_proxy"` entry in `cpr::Proxies` to override the environment's proxy exclusion list. Use `"myhost.com"` to exclude that host or use an empty string to clear the list.
 
 
 ## Sending Cookies
 
-Earlier you saw how to grab a cookie from the request:
+To send cookies back to the same service, pass the response's `Cookies` object as a request option. This serializes the name/value pairs as a Cookie header. To use libcurl's cookie matching across related requests, make those requests with the same session.
 
 ```c++
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/cookies/set?cookies=yummy"});
-for(const auto &cookie : r.cookies) {
-    std::cout << cookie.GetDomain() << ":";
-    std::cout << cookie.IsIncludingSubdomains() << ":";
-    std::cout << cookie.GetPath() << ":";
-    std::cout << cookie.IsHttpsOnly() << ":";
-    std::cout << cookie.GetExpiresString() << ":";
-    std::cout << cookie.GetName() << ":";
-    std::cout << cookie.GetValue() << std::endl;
-    // For example, this will print:
-    // www.httpbin.org:0:/:0:Thu, 01 Jan 1970 00:00:00 GMT:cookies:yummy
-}
-```
-
-You can send back cookies using the same object:
-
-```c++
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/cookies/set?cookies=yummy"});
-cpr::Response another_r = cpr::Get(cpr::Url{"http://www.httpbin.org/cookies"}, r.cookies);
+cpr::Response r = cpr::Get(cpr::Url{"https://httpbin.org/cookies/set?flavor=mint"});
+cpr::Response another_r = cpr::Get(cpr::Url{"https://httpbin.org/cookies"}, r.cookies);
 std::cout << another_r.text << std::endl;
 
 /*
  * {
  *   "cookies": {
- *     "cookie": "yummy"
+ *     "flavor": "mint"
  *   }
  * }
  */
@@ -996,35 +925,24 @@ std::cout << r.text << std::endl;
 ```
 {% endraw %}
 
-By default `Cookies` and their values will be URL-encoded.
-Although this is recommended, it is not mandatory for `Cookies` to be URL-encoded.
-{% raw %}
-```
-[...]
-To maximize compatibility with user agents, servers that wish to
-store arbitrary data in a cookie-value SHOULD encode that data, for
-example, using Base64 [RFC4648].
-[...]
-```
-{% endraw %}
-Source: [RFC6265](https://www.ietf.org/rfc/rfc6265.txt)
+CPR URL-encodes cookie names and values by default. Values already surrounded by double quotes are passed through as-is.
 
-URL-encoding for `Cookies` can be disabled by setting `encode = false` in the `Cookie` constructor.
+Disable URL encoding on the `Cookies` collection with `cookies.encode = false` or by passing `false` as its second constructor argument.
 {% raw %}
 ```c++
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/cookies"},
-                  cpr::Cookies{{"ice cream", "is delicious"}}, false);
+cpr::Cookies cookies{{"flavor", "mint%20chip"}};
+cookies.encode = false;
+cpr::Response r = cpr::Get(cpr::Url{"https://httpbin.org/cookies"}, cookies);
 std::cout << r.text << std::endl;
-
-/*
- * {
- *   "cookies": {
- *     "ice cream": "is delicious"
- *   }
- * }
- */
 ```
 {% endraw %}
+
+Use a numeric index to access a cookie by position, or a string to find the first cookie with that name. A missing name throws `std::out_of_range`.
+
+```c++
+const cpr::Cookie& cookie = cookies["flavor"];
+std::cout << cookie.GetValue() << '\n';
+```
 
 ## PUT and PATCH Requests
 
@@ -1108,52 +1026,62 @@ CPR specifically provides an interface for downloading files.
 
 ### Download To File
 
-Download to file is simple:
-
 {% raw %}
 ```c++
-    std::ofstream of("1.jpg", std::ios::binary);
-    cpr::Response r = cpr::Download(of, cpr::Url{"http://www.httpbin.org/1.jpg"});
-    std::cout << "http status code = " << r.status_code << std::endl << std::endl;
+std::ofstream file("image.png", std::ios::binary);
+if (!file) {
+    throw std::runtime_error("Could not open image.png");
+}
+cpr::Response response = cpr::Download(file, cpr::Url{"https://httpbin.org/image/png"});
+file.close();
+if (response.error || response.status_code != 200 || !file) {
+    std::cerr << "Download failed: " << response.error.message << '\n';
+}
 ```
 {% endraw %}
 
 ### Download With Callback
 
-When downloading a small file, you might want to allocate enough memory to hold the data you read before starting the download. This is where 'GetDownloadFileLength()' comes in.
+Use a write callback to consume the body incrementally or accumulate it in your own buffer. CPR sends each received chunk to the callback. With `Download`, the response's `text` field is empty.
 
 {% raw %}
 ```c++
-struct File
-{
-    void*  file_buf;   // file data will be saved to
-    int64_t read_len;  // file bytes
-};
-bool write_data(std::string data, intptr_t userdata)
-{
-    File* pf = reinterpret_cast<File*>(userdata);
-    memcpy(pf->file_buf + pf->read_len, data.data(), data.size());
-    pf->read_len += data.size();
-    return true; // Return `true` on success, or `false` to **cancel** the transfer.
-}
-void download_to_mem(File &f)
-{
-    cpr::Session session;
-    session.SetUrl(cpr::Url{"http://www.httpbin.org/1.jpg"});
-    f.read_len = session.GetDownloadFileLength();
-    f.file_buf = malloc(f.read_len);
-    cpr::Result r = session.Download(cpr::WriteCallback{write_data, reinterpret_cast<File*>(&f)});
-}
-int main()
-{
-    File f{nullptr, 0};
-    download_to_mem(f);
-    // do something
-    free(f.file_buf); // free file data buf
-    return 0;
+std::string bytes;
+cpr::WriteCallback write{[&bytes](std::string_view chunk, intptr_t) {
+    bytes.append(chunk.data(), chunk.size());
+    return true;
+}};
+cpr::Response response = cpr::Download(write, cpr::Url{"https://httpbin.org/bytes/1024"});
+if (response.error || response.status_code != 200) {
+    bytes.clear();
 }
 ```
 {% endraw %}
+
+For an in-memory download with standard buffering, `cpr::Get()` puts the body in `response.text`. If you want to reserve capacity in your own buffer, `Session::GetDownloadFileLength()` sends a separate HEAD request to the configured URL and returns the reported length or `-1` when unavailable. Treat the length as a hint. The subsequent response can have a different size.
+
+### Asynchronous Downloads
+
+The free `cpr::DownloadAsync(path, ...)` opens the output path on a separate task and returns a `cpr::AsyncResponse`. It opens the file in text mode. Use the session overload with a stream opened in binary mode for byte-for-byte output on platforms that translate line endings.
+
+{% raw %}
+```c++
+cpr::AsyncResponse text_download = cpr::DownloadAsync(
+    cpr::fs::path{"page.html"}, cpr::Url{"https://example.com"});
+cpr::Response text_response = text_download.get();
+
+std::shared_ptr<cpr::Session> session = std::make_shared<cpr::Session>();
+session->SetUrl(cpr::Url{"https://httpbin.org/image/png"});
+std::ofstream image("image.png", std::ios::binary);
+if (!image) {
+    throw std::runtime_error("Could not open image.png");
+}
+cpr::AsyncResponse image_download = session->DownloadAsync(image);
+cpr::Response image_response = image_download.get();
+```
+{% endraw %}
+
+`Session::DownloadAsync()` also accepts a `cpr::WriteCallback`. Keep the output stream or any objects borrowed by the callback alive until the operation completes.
 
 ## Other Request Methods
 
@@ -1164,32 +1092,32 @@ C++ Requests also supports `DELETE`, `PATCH`, `HEAD`, and `OPTIONS` methods in t
 cpr::Response delete_response = cpr::Delete(cpr::Url{"http://www.httpbin.org/delete"});
 cpr::Response patch_response = cpr::Patch(cpr::Url{"http://www.httpbin.org/patch"});
 cpr::Response head_response = cpr::Head(cpr::Url{"http://www.httpbin.org/get"});
-cpr::Response options_response = cpr::OPTIONS(cpr::Url{"http://www.httpbin.org/get"});
+cpr::Response options_response = cpr::Options(cpr::Url{"http://www.httpbin.org/get"});
 
 // Asynchronous, future mode
-AsyncResponse async_delete_response = cpr::DeleteAsync(cpr::Url{"http://www.httpbin.org/delete"});
-AsyncResponse async_patch_response = cpr::PatchAsync(cpr::Url{"http://www.httpbin.org/get"});
-AsyncResponse async_head_response = cpr::HeadAsync(cpr::Url{"http://www.httpbin.org/get"});
-AsyncResponse async_options_response = cpr::OptionsAsync(cpr::Url{"http://www.httpbin.org/get"});
+cpr::AsyncResponse async_delete_response = cpr::DeleteAsync(cpr::Url{"http://www.httpbin.org/delete"});
+cpr::AsyncResponse async_patch_response = cpr::PatchAsync(cpr::Url{"http://www.httpbin.org/patch"});
+cpr::AsyncResponse async_head_response = cpr::HeadAsync(cpr::Url{"http://www.httpbin.org/get"});
+cpr::AsyncResponse async_options_response = cpr::OptionsAsync(cpr::Url{"http://www.httpbin.org/get"});
 
 // Asynchronous, callback mode
-auto cb_delete_response = cpr::DeleteCallback([](cpr::Response r) {
+cpr::AsyncWrapper<std::string, true> cb_delete_response = cpr::DeleteCallback([](cpr::Response r) {
         return r.text;
     }, cpr::Url{"http://www.httpbin.org/delete"});
-auto cb_patch_response = cpr::PatchCallback([](cpr::Response r) {
+cpr::AsyncWrapper<std::string, true> cb_patch_response = cpr::PatchCallback([](cpr::Response r) {
         return r.text;
     }, cpr::Url{"http://www.httpbin.org/patch"});
-auto cb_head_response = cpr::HeadCallback([](cpr::Response r) {
+cpr::AsyncWrapper<long, true> cb_head_response = cpr::HeadCallback([](cpr::Response r) {
         return r.status_code;
     }, cpr::Url{"http://www.httpbin.org/get"});
-auto cb_options_response = cpr::OptionsCallback([](cpr::Response r) {
+cpr::AsyncWrapper<long, true> cb_options_response = cpr::OptionsCallback([](cpr::Response r) {
         return r.status_code;
     }, cpr::Url{"http://www.httpbin.org/get"});
 ```
 
 ## Generic HTTP Requests
 
-Use `cpr::Request<method>(...)` to select an HTTP method at compile time while passing the same request options used by the regular API. Supported methods are `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, and `OPTIONS`.
+Starting with cpr 1.16.0, use `cpr::Request<method>(...)` to select an HTTP method at compile time while passing the same options used by the method-specific functions. The `cpr::HTTPMethod` values are `kGet`, `kPost`, `kPut`, `kDelete`, `kPatch`, `kHead`, and `kOptions`.
 
 This is useful for sharing common request options across methods without duplicating a wrapper for each one:
 
@@ -1239,58 +1167,24 @@ You can also further customize the behavior of the SSL/TLS protocol by passing m
 
 ### SSL/TLS Version
 
-The SSL/TLS protocol has evolved in many different versions for security and performance reasons.
+CPR uses libcurl's default TLS version range unless you specify a version. Since libcurl 8.16.0, that range starts at TLS 1.2 unless the TLS backend requires a newer version. See [libcurl's TLS version documentation](https://curl.se/libcurl/c/CURLOPT_SSLVERSION.html).
 
-Starting with version 7.39, `libcurl` uses TLS v1.0 by default.
-
-If you have security and performance concerns, you can force a newer version of the protocol.
+Use `cpr::ssl::TLSv1_2` or `cpr::ssl::TLSv1_3` to set an explicit minimum. The `MaxTLSv1_*` options set the maximum when required by your application. TLS version availability depends on the libcurl build and its TLS backend.
 
 ```c++
-cpr::SslOptions sslOpts = cpr::Ssl(ssl:TLSv1_2{});
-cpr::Response r = cpr::Get(cpr::Url{"https://www.httpbin.org/get"}, sslOpts);
+cpr::SslOptions ssl_options = cpr::Ssl(cpr::ssl::TLSv1_2{});
+cpr::Response response = cpr::Get(cpr::Url{"https://httpbin.org/get"}, ssl_options);
 ```
-
-Or a lower but insecure version of the protocol for compatibility reasons.
-
-* `TLSv1`: TLS v1.0 or later
-* `SSLv2`: SSL v2 (but not SSLv3)
-* `SSLv3`: SSL v3 (but not SSLv2)
-* `TLSv1_0`: TLS v1.0 or later (libcurl 7.34.0)
-* `TLSv1_1`: TLS v1.1 or later (libcurl 7.34.0)
-* `TLSv1_2`: TLS v1.2 or later (libcurl 7.34.0)
-* `TLSv1_3`: TLS v1.3 or later (libcurl 7.52.0)
-* `MaxTLSVersion`: maximum supported TLS version, or the default value from the SSL library is used. (libcurl 7.54.0)
-* `MaxTLSv1_0`: maximum supported TLS version as TLS v1.0. (libcurl 7.54.0)
-* `MaxTLSv1_1`: maximum supported TLS version as TLS v1.1. (libcurl 7.54.0)
-* `MaxTLSv1_2`: maximum supported TLS version as TLS v1.2. (libcurl 7.54.0)
-* `MaxTLSv1_3`: maximum supported TLS version as TLS v1.3. (libcurl 7.54.0)
 
 ### ALPN and NPN
 
-Some older HTTPS services do not support ALPN and NPN negotiation, which may result in connections not being established properly. Compatibility issues can be resolved by disabling ALPN/NPN support for the request.
-
-```c++
-cpr::SslOptions sslOpts = cpr::Ssl(ssl::ALPN{false}, ssl::NPN{false});
-cpr::Response r = cpr::Get(cpr::Url{"https://www.httpbin.org/get"}, sslOpts);
-```
-
-* `ALPN`: [ALPN](https://en.wikipedia.org/wiki/Application-Layer_Protocol_Negotiation) in the SSL handshake. (libcurl 7.36.0)
-
-> Application-Layer Protocol Negotiation (ALPN) is a Transport Layer Security (TLS) extension that allows the application layer to negotiate which protocol should be performed over a secure connection in a manner that avoids additional round trips and which is independent of the application-layer protocols. It is needed by secure HTTP/2 connections, which improves the compression of web pages and reduces their latency compared to HTTP/1.x. The ALPN and HTTP/2 standards emerged from development work done by Google on the now withdrawn SPDY protocol.
-
-* `NPN`: [NPN](https://www.imperialviolet.org/2013/03/20/alpn.html) in the SSL handshake. (libcurl 7.36.0)
-
-> NPN, or Next Protocol Negotiation, allows a TLS connection to negotiate which application-level protocol will be running across it.
+`cpr::ssl::ALPN` controls application protocol negotiation during the TLS handshake. It is enabled by default and lets peers negotiate HTTP/2 when supported. `cpr::ssl::NPN` is a legacy option available only when building with libcurl older than 7.86.0. See libcurl's [ALPN](https://curl.se/libcurl/c/CURLOPT_SSL_ENABLE_ALPN.html) and [NPN](https://curl.se/libcurl/c/CURLOPT_SSL_ENABLE_NPN.html) options.
 
 ### Verify SSL/TLS Certificate and Status
 
-By default, the Libcurl library attempts to verify the SSL/TLS protocol server-side certificate and its status.
+`cpr::ssl::VerifyHost` and `cpr::ssl::VerifyPeer` are enabled by default. They check the server name and the trust chain for the peer certificate. For a self-signed certificate or private CA, add the appropriate trust material with the [CA options](#certificate-authority-ca-bundle).
 
-If you wish to connect to a server that uses a self-signed certificate, you can turn off the corresponding check with the `VerifyHost`, `VerifyPeer` and `VerifyStatus` options.
-
-* `VerifyHost`: the server cert is for the server it is known as.
-* `VerifyPeer`: the authenticity of the peer's certificate.
-* `VerifyStatus`: the status of the server cert using the "Certificate Status Request" TLS extension (aka. OCSP stapling). (libcurl 7.41.0)
+`cpr::ssl::VerifyStatus` is disabled by default. With a supported TLS backend, `cpr::ssl::VerifyStatus{true}` requires a valid stapled OCSP response. See [libcurl's certificate status option](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYSTATUS.html).
 
 ### Pinned Public Key
 
@@ -1303,9 +1197,9 @@ The string can be the file name of your pinned public key. The file format expec
 The string can also be any number of base64 encoded sha256 hashes preceded by "sha256//" and separated by ";"
 
 ```c++
-cpr::SslOptions sslOpts = cpr::Ssl(ssl::PinnedPublicKey{"pubkey.pem"});
+cpr::SslOptions sslOpts = cpr::Ssl(cpr::ssl::PinnedPublicKey{"pubkey.pem"});
 /* OR
-cpr::SslOptions sslOpts = cpr::Ssl(ssl::PinnedPublicKey{"sha256//J0dKy1gw45muM4o/vm/tskFQ2BWudtp9XLxaW7OtowQ="});
+cpr::SslOptions sslOpts = cpr::Ssl(cpr::ssl::PinnedPublicKey{"sha256//J0dKy1gw45muM4o/vm/tskFQ2BWudtp9XLxaW7OtowQ="});
 */
 cpr::Response r = cpr::Get(cpr::Url{"https://www.httpbin.org/get"}, sslOpts);
 ```
@@ -1339,17 +1233,20 @@ openssl dgst -sha256 -binary www.httpbin.org.pubkey.der | openssl base64
 
 Some HTTPS services require client certificates to be given at the time of connection for authentication and authorization.
 
-You can specify filepaths using `std::string` or `filesystem::path` for client certificates and private keys using the `CertFile` and `KeyFile` options.
-When using `libcurl` 7.71.0 or newer, you can also pass a private key using the `KeyBlob` option.
+Use `cpr::ssl::CertFile` and `cpr::ssl::KeyFile` to specify the certificate and key paths. With libcurl 7.71.0 or newer and a compatible TLS backend, use `CertBlob` and `KeyBlob` to pass certificate and key contents from memory.
 
-Private key as a key path:
+To use a key file, pass its path.
+
 ```c++
-cpr::SslOptions sslOpts = cpr::Ssl(ssl::CertFile{"cert.pem"}, ssl::KeyFile{"key.pem"});
+cpr::SslOptions sslOpts = cpr::Ssl(cpr::ssl::CertFile{"cert.pem"}, cpr::ssl::KeyFile{"key.pem"});
 cpr::Response r = cpr::Get(cpr::Url{"https://www.httpbin.org/get"}, sslOpts);
 ```
-Private key as a blob (`libcurl` 7.71.0 or newer):
+To use a key from memory, pass the PEM string to `KeyBlob`.
+
 ```c++
-cpr::SslOptions sslOpts = cpr::Ssl(ssl::CertFile{"cert.pem"}, ssl::KeyBlob{"-----BEGIN RSA PRIVATE KEY-----[...]"});
+// pem_key contains the client's private key in PEM format.
+cpr::SslOptions sslOpts = cpr::Ssl(cpr::ssl::CertFile{"cert.pem"},
+                                  cpr::ssl::KeyBlob{std::move(pem_key)});
 cpr::Response r = cpr::Get(cpr::Url{"https://www.httpbin.org/get"}, sslOpts);
 ```
 
@@ -1357,27 +1254,31 @@ The default certificate and private key files are in PEM format, and DER format 
 
 ### Certificate Authority (CA) Bundle
 
-By default, `libcurl` uses the operating system's root certificate chain to authenticate peer certificate.
+The default trust store depends on libcurl's build settings and TLS backend. It can be a CA bundle, a certificate directory, or the operating system's certificate store. See [libcurl's CA bundle documentation](https://curl.se/libcurl/c/CURLOPT_CAINFO.html).
 
 If you need to verify a self-signed certificate, you can use the `CaInfo` to specify the CA certificate bundle file, or `CaPath` to specify the directory where multiple CA certificate files are located. If `libcurl` is built against OpenSSL, the certificate directory must be prepared using the openssl `c_rehash` utility.
 
-Another option to check self-signed certificates is to load CA certificates directly from a `std::string` buffer that is stored in `CaBuffer`. However, this requires `libcurl` 7.11.0 or newer and is currently only available for OpenSSL.
+Use `cpr::ssl::CaInfoBlob` with libcurl 7.77.0 or newer and a compatible TLS backend to pass a PEM bundle from memory. libcurl copies the bundle during request setup. See [the supported backends](https://curl.se/libcurl/c/CURLOPT_CAINFO_BLOB.html).
+
 ```c++
-cpr::SslOptions sslOpts = cpr::Ssl(ssl::CaBuffer{"-----BEGIN CERTIFICATE-----[...]"});
-cpr::Response r = cpr::Get(cpr::Url{"https://www.httpbin.org/get"}, sslOpts);
+// pem_bundle contains the certificate authorities you trust for this service.
+cpr::SslOptions ssl_options = cpr::Ssl(cpr::ssl::CaInfoBlob{std::move(pem_bundle)});
+cpr::Response response = cpr::Get(cpr::Url{"https://example.com"}, ssl_options);
 ```
+
+For OpenSSL builds, `cpr::ssl::CaBuffer` also accepts a PEM bundle. With this option the session borrows the buffer inside `SslOptions`. Keep that options object alive and unmodified for as long as the session can use it.
 
 ### Retrieving Certificate Information
 
-After a successful request, it is possible to retrieve multiple certificates. The return value is of type `std::vector<CertInfo>`. There are multiple entries per certificate. An example can be found bellow:
+After a successful HTTPS request with a [TLS backend that provides certificate information](https://curl.se/libcurl/c/CURLOPT_CERTINFO.html), call `Response::GetCertInfos()` to retrieve a `std::vector<cpr::CertInfo>`. Each certificate has several text entries. The accessor reads the underlying handle, so collect the information before reusing the session for another request.
 
 ```c++
-Url url = "https://github.com";
-Response response = cpr::Get(url);
-std::vector<CertInfo> certInfos = response.GetCertInfos();
-for (const CertInfo& certInfo : certInfos) {
-    for (const std::string& entry : certInfo) {
-        std::cout << entry << std::endl;
+cpr::Response response = cpr::Get(cpr::Url{"https://github.com"});
+if (!response.error) {
+    for (const cpr::CertInfo& cert_info : response.GetCertInfos()) {
+        for (const std::string& entry : cert_info) {
+            std::cout << entry << '\n';
+        }
     }
 }
 ```
@@ -1436,23 +1337,37 @@ cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/get"},
 ```
 {% endraw %}
 
+## Unix Sockets and User Agent
+
+Use `cpr::UnixSocket` to send HTTP through a filesystem socket when your libcurl build supports Unix domain sockets. The URL still supplies the HTTP scheme, host, and path. Use `cpr::UserAgent` to set the user agent. Both options have corresponding session setters, `SetUnixSocket()` and `SetUserAgent()`.
+
+{% raw %}
+```c++
+cpr::Response response = cpr::Get(
+    cpr::Url{"http://localhost/health"},
+    cpr::UnixSocket{"/run/my-service.sock"},
+    cpr::UserAgent{"my-client/1.0"});
+```
+{% endraw %}
+
 ## Redirects
 
 For configuring the behavior once a redirect occurs, the `cpr::Redirect` class exists.
-It houses three attributes
+It has four attributes.
 
 * `maximum`: The maximum number of redirects to follow. Default: `50L`. `0`: Refuse any redirects. `-1`: Infinite number of redirects.
 * `follow`: Follow 3xx redirects. Default: `true`.
 * `cont_send_cred`: Continue to send authentication (user+password) credentials when following locations, even when hostname changed. Default: false
-* `post_flags`: Flags to control how to act after a redirect for a post request. Default: `PostRedirectFlags::POST_ALL`.
+* `post_flags` selects which of 301, 302, and 303 redirects preserve POST. The default is `cpr::PostRedirectFlags::NONE`.
 
 In the following example we will follow up to 42 redirects and in case we encounter a 301 or 302 redirect, we will post again.
 
 {% raw %}
 ```c++
-cpr::Response r = cpr::Post(cpr::Url{"http://www.httpbin.org/get"},
+cpr::Response r = cpr::Post(cpr::Url{"https://httpbin.org/redirect-to?url=/post&status_code=302"},
                   cpr::Payload{{"key", "value"}},
-                  cpr::Redirect{42L, true, false, PostRedirectFlags::POST_301 | PostRedirectFlags::POST_302});
+                  cpr::Redirect{42L, true, false,
+                                cpr::PostRedirectFlags::POST_301 | cpr::PostRedirectFlags::POST_302});
 ```
 {% endraw %}
 
@@ -1465,10 +1380,13 @@ Possible values are:
 * `VERSION_NONE`: Let libcurl decide which version is the best.
 * `VERSION_1_0`: Enforce HTTP 1.0 requests.
 * `VERSION_1_1`: Enforce HTTP 1.1 requests.
-* `VERSION_2_0`: Attempt HTTP 2.0 requests. Fallback to HTTP 1.1 if negotiation fails. Requires libcurl > 7.33.0.
-* `VERSION_2_0_TLS`: Attempt HTTP 2.0 for HTTPS requests only. Fallback to HTTP 1.1 if negotiation fails. HTTP 1.1 will be used for HTTP connections. Requires libcurl > 7.47.0.
-* `VERSION_2_0_PRIOR_KNOWLEDGE`: Start HTTP 2.0 for HTTP requests. Requires prior knowledge that the server supports HTTP 2.0. For HTTPS requests we will negotiate the protocol version in the TLS handshake. Requires libcurl > 7.49.0.
-* `VERSION_3_0`: Attempt HTTP 3.0 requests. Requires prior knowledge that the server supports HTTP 3.0 since there is no gracefully downgrade. Fallback to HTTP 1.1 if negotiation fails. Requires libcurl > 7.66.0.
+* `VERSION_2_0` attempts HTTP/2 and allows fallback to HTTP/1.1.
+* `VERSION_2_0_TLS` attempts HTTP/2 over HTTPS and uses HTTP/1.1 for cleartext HTTP or when HTTP/2 negotiation fails.
+* `VERSION_2_0_PRIOR_KNOWLEDGE` starts cleartext HTTP/2 directly. For HTTPS, libcurl negotiates the protocol during the TLS handshake. libcurl 8.10.0 and newer offer only HTTP/2 in that negotiation.
+* `VERSION_3_0` attempts HTTP/3 and allows fallback to earlier HTTP versions. It requires libcurl 7.66.0 or newer.
+* `VERSION_3_0_ONLY` requires HTTP/3. It is available with libcurl 7.88.0 or newer.
+
+HTTP/2 and HTTP/3 require the corresponding support in libcurl. libcurl can also reuse an existing connection using a different version. See [libcurl's HTTP version option](https://curl.se/libcurl/c/CURLOPT_HTTP_VERSION.html).
 
 {% raw %}
 ```c++
@@ -1499,12 +1417,12 @@ std::cout << r.text << std::endl;
 ```
 {% endraw %}
 
-To leave parts of the range empty,  `std::nullopt` can be specified as the boundary index when creating the partial range:
+An omitted start defaults to zero, and an omitted end leaves the range open. Use a negative start and a positive end to request a suffix. For example, `cpr::Range{-1, 5}` requests the last five bytes.
 
 {% raw %}
 ```c++
 cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/headers"},
-                           cpr::Range{std::nullopt, 5});
+                           cpr::Range{-1, 5});
 std::cout << r.text << std::endl;
 /*
  * {
@@ -1552,11 +1470,7 @@ Cpr offers the possibility to pass user-implemented interceptors to a session, w
 
 ### Single Session
 
-Each interceptor implementation must inherit from the abstract class `cpr::Interceptor` for intercepting regular `cpr::Sessions` objects.
-The inherited class has to implement the function `cpr::Response intercept(cpr::Session& session)`.
-This function is automatically called for every added interceptor during the request with the session object belonging to the request passed as a parameter.
-An essential point of the intercept function is that it must call the `cpr::Response proceed(Session& session)` function implemented in `cpr::Interceptor`.
-This is necessary to continue the request and get the `cpr::Response` object.
+To intercept a `cpr::Session` request, derive from `cpr::Interceptor` and implement `cpr::Response intercept(cpr::Session& session)`. Call `proceed(session)` to continue the chain and get the response. Return a response directly to end the chain early.
 
 Here is an example implementation for an interceptor that logs the request without changing it:
 
@@ -1595,12 +1509,12 @@ session.AddInterceptor(std::make_shared<LoggingInterceptor>());
 ```
 {% endraw %}
 
-If interceptors have been added to the session, the intercept functions of each added interceptor is automatically called during the next request. The interceptors are thereby selected according to the first-in-first-out principle.
+The chain starts with the first interceptor added to the session and proceeds in registration order.
 
 {% raw %}
 ```c++
 // Make a get request to the session we have previously added our LoggingInterceptor to
-Response response = session.Get();
+cpr::Response response = session.Get();
 
 /*
 * Output produced by the LoggingInterceptor:
@@ -1616,11 +1530,11 @@ In addition, interceptors can even change the http method of the request by pass
 
 {% raw %}
 ```c++
-class ChangeRequestMethodToHeadInterceptor : public Interceptor {
+class ChangeRequestMethodToHeadInterceptor : public cpr::Interceptor {
   public:
-    Response intercept(Session& session) override {
+    cpr::Response intercept(cpr::Session& session) override {
         // Change the request http method to HEAD
-        return proceed(session, Interceptor::ProceedHttpMethod::HEAD_REQUEST);
+        return proceed(session, cpr::Interceptor::ProceedHttpMethod::HEAD_REQUEST);
     }
 };
 ```
@@ -1628,11 +1542,7 @@ class ChangeRequestMethodToHeadInterceptor : public Interceptor {
 
 ### Multiperform
 
-It is also possible to intercept `cpr::InterceptorMulti` calls.
-Each interceptor implementation must inherit from the abstract class `cpr::InterceptorMulti` for intercepting `cpr::MultiPerform` objects.
-The inherited class has to implement the function `std::vector<Response> intercept(MultiPerform&)`.
-This function is automatically called for every added interceptor during the request with the session object belonging to the request passed as a parameter.
-An essential point of the intercept function is that it must call the `std::vector<Response> proceed()` for `cpr::InterceptorMulti`) function implemented in `cpr::Interceptor` (`cpr::InterceptorMulti`). This is necessary to continue the request and get the `cpr::Response` (`std::vector<Response>`) object.
+To intercept a `cpr::MultiPerform` batch, derive from `cpr::InterceptorMulti` and implement `std::vector<cpr::Response> intercept(cpr::MultiPerform& multi)`. Call `proceed(multi)` to continue the batch and get its responses.
 
 Here is an example implementation for an interceptor that logs the request without changing it:
 
@@ -1643,11 +1553,11 @@ Here is an example implementation for an interceptor that logs the request witho
 #include <memory>
 #include <cpr/cpr.h>
 
-class LoggingInterceptorMulti : public InterceptorMulti {
+class LoggingInterceptorMulti : public cpr::InterceptorMulti {
   public:
-    std::vector<Response> intercept(MultiPerform& multi) {
+    std::vector<cpr::Response> intercept(cpr::MultiPerform& multi) override {
         // Log the request URL
-        std::cout << "Request url:  " << multi.GetSessions().front().first->GetFullRequestUrl(); << '\n';
+        std::cout << "Request url:  " << multi.GetSessions().front().first->GetFullRequestUrl() << '\n';
 
         // Proceed the request and save the response
         std::vector<cpr::Response> response = proceed(multi);
@@ -1661,15 +1571,15 @@ class LoggingInterceptorMulti : public InterceptorMulti {
 };
 
 int main() {
-    Url url{"https://www.httpbin.org/get"};
-    std::shared_ptr<Session> session = std::make_shared<Session>();
+    cpr::Url url{"https://www.httpbin.org/get"};
+    std::shared_ptr<cpr::Session> session = std::make_shared<cpr::Session>();
     session->SetUrl(url);
 
-    MultiPerform multi;
+    cpr::MultiPerform multi;
     multi.AddSession(session);
     multi.AddInterceptor(std::make_shared<LoggingInterceptorMulti>());
 
-    std::vector<Response> response = multi.Get();
+    multi.Get();
 }
 
 /*
@@ -1682,7 +1592,9 @@ int main() {
 
 ## Multi-Perform
 
-`cpr::MultiPerform` allows one to efficiently perform multiple requestst in a non-blocking fashion. To perform such a multi-perform, one must first create a `cpr::MultiPerform` object and add the desired session objects as shared pointers using the `AddSession` member function of `cpr::MultiPerform`:
+`cpr::MultiPerform` drives multiple transfers concurrently through libcurl's multi interface. Each batch call blocks until the transfers finish, then returns responses in the order the sessions were added. Use [the multi-async functions](#asynchronous-requests) if the caller needs to continue while the transfers run.
+
+Add separate sessions to the batch using `AddSession()`.
 
 {% raw %}
 ```c++
@@ -1702,7 +1614,7 @@ multiperform.AddSession(session_2);
 ```
 {% endraw %}
 
-After adding the session objects, one can use the functions `Get`, `Delete`, `Put`, `Head`, `Options`, `Patch`, `Post`, and `Download` to execute the respective HTTP request on all added session objects and receive a vector of `cpr::Response` objects:
+Call `Get`, `Delete`, `Put`, `Head`, `Options`, `Patch`, or `Post` to apply the same HTTP method to each session.
 
 {% raw %}
 ```c++
@@ -1724,7 +1636,10 @@ In addition, it is possible to make several different HTTP requests in one Multi
 
 {% raw %}
 ```c++
-// Add sessions to the MultiPerform and specifying the HTTP Method
+// Remove the session still registered from the previous example before re-adding it.
+multiperform.RemoveSession(session_2);
+
+// Register each session with its own method.
 multiperform.AddSession(session_1, cpr::MultiPerform::HttpMethod::GET_REQUEST);
 multiperform.AddSession(session_2, cpr::MultiPerform::HttpMethod::HEAD_REQUEST);
 
@@ -1733,14 +1648,15 @@ multiperform.Perform();
 ```
 {% endraw %}
 
-Note that `cpr::MultiPerform::HttpMethod::DOWNLOAD_REQUEST` cannot be combined with other request methods.
+For a batch of downloads, pass one output argument per session, in registration order. Each argument can be a `cpr::WriteCallback` or an open `std::ofstream` passed through `std::ref()`. Use `Download(outputs...)` to apply the download method to all sessions, or register all sessions with `HttpMethod::DOWNLOAD_REQUEST` and call `PerformDownload(outputs...)`. Keep downloads in their own batch.
 
 Finally, for ease of use, there are the following API functions, which automatically create a MultiPerform object and required session objects to perform a multi perform: `cpr::MultiGet`, `cpr::MultiDelete`, `cpr::MultiPut`, `cpr::MultiHead`, `cpr::MultiOptions`, `cpr::MultiPatch`, `cpr::MultiPost`:
 {% raw %}
 ```c++
 // Performs two HTTP Get requests to https://www.httpbin.org/get, where the first one has an additional timeout option set.
 // The number of parameter tuples specifies the number of sessions which will be internally created
-std::vector<Response> responses = MultiGet(std::tuple<Url, Timeout>{Url{"https://www.httpbin.org/get"}, Timeout{1000}}, std::tuple<Url>{Url{"https://www.httpbin.org/get"}});
+cpr::Url url{"https://httpbin.org/get"};
+std::vector<cpr::Response> responses = cpr::MultiGet(std::tuple{url, cpr::Timeout{1000}}, std::tuple{url});
 ```
 {% endraw %}
 
@@ -1750,12 +1666,13 @@ It is possible to specify which IP address should a specific domain name and por
 
 {% raw %}
 ```c++
-cpr::Response getResponse = cpr::Get(cpr::Url{"https://www.example.com"},
-                                     std::vector<cpr::Resolve>({cpr::Resolve{"www.example.com", "127.0.0.1", {443}},
-                                                                cpr::Resolve{"www.example.com", "127.0.0.2", {80}}},
-                                                                cpr::Resolve{"subdomain.example.com", "127.0.0.3"}}));
-// Not specifying any ports defaults to 80 and 443
+std::vector<cpr::Resolve> addresses{
+    {"www.example.com", "127.0.0.1", {443}},
+    {"www.example.com", "127.0.0.2", {80}},
+    {"subdomain.example.com", "127.0.0.3"} // Defaults to ports 80 and 443.
+};
+cpr::Response response = cpr::Get(cpr::Url{"https://www.example.com"}, addresses);
 ```
 {% endraw %}
 
-It is also possible to use the ```setResolve``` and ```setResolves``` methods, however, it should be noted that each invocation clears any previous values set before. In other words, do not use multiple consecutive calls to ```setResolve``` to set multiple manual resolutions, instead create a vector of ```cpr::Resolve```-s and pass them to ```setResolves```.
+Use `Session::SetResolve()` for one entry or `Session::SetResolves()` for a vector of entries. Each call replaces the configured list. Pass all entries in one call to configure several overrides.
