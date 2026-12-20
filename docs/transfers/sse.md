@@ -1,16 +1,13 @@
 ---
-layout: default
-title: cpr - Server-Sent Events (SSE)
+title: "Server-Sent Events (SSE)"
+sidebar_position: 6
 ---
-
-# Server-Sent Events (SSE) Support
 
 CPR supports Server-Sent Events (SSE), which allows servers to push real-time updates to clients over HTTP. SSE is a standard for unidirectional server-to-client communication over HTTP, commonly used for notifications, live updates, and streaming data.
 
 ## Basic Usage
 
-{% raw %}
-```c++
+```cpp
 #include <cpr/cpr.h>
 #include <iostream>
 
@@ -47,14 +44,12 @@ int main() {
     return 0;
 }
 ```
-{% endraw %}
 
 ## ServerSentEvent Structure
 
 Each SSE event contains the following fields:
 
-{% raw %}
-```c++
+```cpp
 struct ServerSentEvent {
     std::optional<std::string> id;    // Event ID for tracking/resumption
     std::string event{"message"};     // Event type
@@ -62,14 +57,12 @@ struct ServerSentEvent {
     std::optional<size_t> retry;      // Reconnection time in milliseconds
 };
 ```
-{% endraw %}
 
 ## Using with User Data
 
 You can pass custom user data to the SSE callback:
 
-{% raw %}
-```c++
+```cpp
 #include <cpr/cpr.h>
 #include <iostream>
 #include <vector>
@@ -99,14 +92,12 @@ int main() {
     return 0;
 }
 ```
-{% endraw %}
 
 ## Conditional Event Processing
 
 Return `false` from the callback to abort the transfer. CPR reports the abort as `cpr::ErrorCode::WRITE_ERROR`.
 
-{% raw %}
-```c++
+```cpp
 #include <cpr/cpr.h>
 #include <iostream>
 
@@ -144,14 +135,12 @@ int main() {
     return 0;
 }
 ```
-{% endraw %}
 
 ## Using SetOption
 
 Use `Session::SetOption()` to register the callback on a session, or pass a `cpr::ServerSentEventCallback` to a free request function such as `cpr::Get()`.
 
-{% raw %}
-```c++
+```cpp
 #include <cpr/cpr.h>
 #include <iostream>
 
@@ -173,14 +162,12 @@ int main() {
     return 0;
 }
 ```
-{% endraw %}
 
 ## Event Types
 
 SSE events can have different types. By default, events have type `"message"`, but servers can specify custom event types:
 
-{% raw %}
-```c++
+```cpp
 session.SetServerSentEventCallback(
     cpr::ServerSentEventCallback{
         [](cpr::ServerSentEvent&& event, intptr_t /*userdata*/) {
@@ -196,7 +183,6 @@ session.SetServerSentEventCallback(
     }
 );
 ```
-{% endraw %}
 
 ## Event IDs and Retry
 
@@ -204,8 +190,7 @@ An `id` field identifies a position in the stream according to the server's rule
 
 Install a fresh callback for each connection so that buffered bytes from an interrupted event are discarded. This example reconnects once when it has a nonempty ID.
 
-{% raw %}
-```c++
+```cpp
 std::string last_event_id;
 cpr::Session session;
 session.SetUrl(cpr::Url{"https://example.com/events"});
@@ -228,7 +213,6 @@ if (!last_event_id.empty()) {
     response = session.Get();
 }
 ```
-{% endraw %}
 
 ## SSE Format
 
@@ -256,8 +240,7 @@ The parser resets event fields at each blank line. In particular, ID and retry v
 
 ### Real-time Notifications
 
-{% raw %}
-```c++
+```cpp
 cpr::Session session;
 session.SetUrl(cpr::Url{"https://api.example.com/notifications"});
 session.SetServerSentEventCallback(
@@ -272,12 +255,10 @@ session.SetServerSentEventCallback(
 );
 session.Get();
 ```
-{% endraw %}
 
 ### Live Data Streams
 
-{% raw %}
-```c++
+```cpp
 cpr::Session session;
 session.SetUrl(cpr::Url{"https://api.example.com/stock-prices"});
 session.SetServerSentEventCallback(
@@ -293,12 +274,10 @@ session.SetServerSentEventCallback(
 );
 session.Get();
 ```
-{% endraw %}
 
 ### Progress Updates
 
-{% raw %}
-```c++
+```cpp
 cpr::Session session;
 session.SetUrl(cpr::Url{"https://api.example.com/long-running-task/123"});
 session.SetServerSentEventCallback(
@@ -316,4 +295,3 @@ session.SetServerSentEventCallback(
 );
 session.Get();
 ```
-{% endraw %}
