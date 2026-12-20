@@ -2,6 +2,11 @@
 
 Source for [docs.libcpr.dev](https://docs.libcpr.dev), built with Docusaurus and served by GitHub Pages.
 
+|  | Light | Dark |
+|--------|--------|--------|
+| Start Page | ![Start page light](examples/welcome-light.png) | ![Start page dark](examples/welcome-dark.png) |
+| General View | ![General view light](examples/default-light.png) | ![General view dark](examples/default-dark.png) |
+
 ## Develop locally
 
 Use Node.js 24 and a full Git checkout with the release tags.
