@@ -1,8 +1,0 @@
-markdown: kramdown
-redcarpet:
-  extensions:
-    - with_toc_data
-    - html_toc
-repository: libcpr/docs
-plugins: ['jekyll-github-metadata', 'jemoji']
-baseurl: ''

@@ -1,6 +1,9 @@
-_site/
-opt/
-build/
+/.docusaurus/
+/build/
+/node_modules/
+/versioned_docs/
+/versioned_sidebars/
+/versions.json
+.DS_Store
 .vscode/
-.cache/
 .vs
