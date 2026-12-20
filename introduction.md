@@ -25,7 +25,7 @@ cpr::Response r = cpr::Get(cpr::Parameters{{"hello", "world"}},
 ```
 {% endraw %}
 
-That is, the order of options is totally arbitrary, you can place them wherever you want and the outgoing call is the same. And that's pretty much it! Of course, there are lots of different ways to configure your requests, but by design they're all accessed through the same simple interface.
+Independent options such as `Url` and `Parameters` can appear in either order. CPR applies options from left to right, so order matters when options change the same setting. For example, `Body` and `Payload` both set the request content, and the last of those options wins. See [Request headers](/advanced-usage.html#request-headers) for the header merge rules.
 
 ## GET Requests
 
@@ -81,7 +81,7 @@ std::cout << r.text << std::endl;
 ```
 {% endraw %}
 
-`Parameters` is an object with a map-like interface. You can construct it using a list of key/value pairs inside the `Get` method or have it outlive `Get` by constructing it outside:
+`Parameters` holds an ordered list of query parameters. Construct it from key/value pairs and pass it directly to the request, or keep it in a variable for reuse.
 
 {% raw %}
 ```c++
@@ -109,6 +109,18 @@ cpr::Parameters parameters = cpr::Parameters{{"hello", "world"}, {"stay", "cool"
 cpr::Response r_outside = cpr::Get(cpr::Url{"http://www.httpbin.org/get"}, parameters);
 std::cout << r_outside.url << std::endl; // http://www.httpbin.org/get?hello=world&stay=cool
 std::cout << r_outside.text << std::endl; // Same text response as above
+```
+{% endraw %}
+
+`Parameters::Add()` appends entries. Repeated keys are kept in insertion order, and an empty value is sent as a bare key, such as `?flag`. CPR URL-encodes keys and values by default. Set `parameters.encode = false` when you supply already encoded parameters. Use a URL without an existing query string when passing `Parameters`, since CPR appends a question mark before the serialized parameters.
+
+cpr 1.16.0 also adds explicit constructors from `std::map<std::string, std::string>`. A map contributes its entries in key order. Use the list form when you need repeated keys.
+
+{% raw %}
+```c++
+const std::map<std::string, std::string> query{{"page", "2"}, {"sort", "name"}};
+cpr::Parameters parameters{query};
+cpr::Response response = cpr::Get(cpr::Url{"https://httpbin.org/get"}, parameters);
 ```
 {% endraw %}
 
@@ -171,7 +183,7 @@ std::cout << r.text << std::endl;
 ```
 {% endraw %}
 
-Here you will notice that the `"Content-Type"` is being set explicitly to `"text/plain"`. This is because by default, `"x-www-form-urlencoded"` is used for raw data POSTs. For cases where the data being sent up is small, either `"x-www-form-urlencoded"` or `"text/plain"` is suitable. If the data package is large or contains a file, it's more appropriate to use a `Multipart` upload:
+Set `Content-Type` to match the body format your server expects. libcurl defaults to `application/x-www-form-urlencoded` for a POST with `Body` unless you supply a header. Use `Multipart` when the endpoint expects a multipart form upload.
 
 {% raw %}
 ```c++
@@ -204,48 +216,46 @@ std::cout << r.text << std::endl;
 
 Notice how the `"Content-Type"` in the return header is different now; it's `"multipart/form-data"` as opposed to `"x-www-form-urlencoded"`. This facilitates larger and more generic data uploads with POST.
 
-Uploading a file or files using `Multipart` sets the uploaded `"filename"` to its path name by default. 
-To change this, you can override the `"filename"` for the uploaded file:
+When you upload a `cpr::File` with `Multipart`, the filename sent to the server defaults to the final component of the local path. Pass a second argument to `cpr::File` to override it.
 
 {% raw %}
 ```c++
 // The uploaded file is named "path-to-file"
-cpr::Response r = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
+cpr::Response single_file = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
                   cpr::Multipart{{"part-name", cpr::File{"path-to-file"}}});
 
 // The uploaded file is named "new-file-name"
-cpr::Response r = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
+cpr::Response renamed_file = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
                   cpr::Multipart{{"part-name", cpr::File{"path-to-file", "new-file-name"}}});
 
 // The uploaded files are named "path-to-file1" and "path-to-file2"
-cpr::Response r = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
+cpr::Response multiple_files = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
                   cpr::Multipart{{"part-name", cpr::Files{"path-to-file1", "path-to-file2"}}});
 
 // The uploaded files are named "new-file-name1" and "new-file-name2"
-cpr::Response r = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
+cpr::Response renamed_files = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
                   cpr::Multipart{{"part-name", cpr::Files{
-                                       File{"path-to-file1", "new-file-name1"},
-                                       File{"path-to-file2", "new-file-name2"},
+                                       cpr::File{"path-to-file1", "new-file-name1"},
+                                       cpr::File{"path-to-file2", "new-file-name2"},
                                }}});
 ```
 {% endraw %}
 
-It is also possible to pass a buffer instead of a filename, if the file's content is already in memory.
+Use `cpr::Buffer` when a file's contents are already in memory. Keep the referenced bytes alive until the request finishes, including when you submit it asynchronously.
 
 {% raw %}
 ```c++
 // STL containers like vector, string, etc.
-std::vector<char> content{'t', 'e', 's', 't'};
-cpr::Response r = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
+std::vector<char> bytes{'t', 'e', 's', 't'};
+cpr::Response from_vector = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
                    cpr::Multipart{{"key", "large value"},
-                                  {"name", cpr::Buffer{content.begin(), content.end(), "filename.txt"}}});
+                                  {"name", cpr::Buffer{bytes.begin(), bytes.end(), "filename.txt"}}});
 
 // C-style pointers
-const char *content = "test";
-int length = 4;
-cpr::Response r = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
+const char content[] = "test";
+cpr::Response from_array = cpr::Post(cpr::Url{"http://www.httpbin.org/post"},
                    cpr::Multipart{{"key", "large value"},
-                                  {"name", cpr::Buffer{content, content + length, "filename.txt"}}});
+                                  {"name", cpr::Buffer{content, content + 4, "filename.txt"}}});
 ```
 {% endraw %}
 
@@ -256,7 +266,7 @@ To upload a file or generated data incrementally through a callback, use `cpr::M
 Any self-respecting networking library should have support for authentication. It's rare for a web API to allow unfettered access to the datasets they guard. Most often they require a username/password pair:
 
 ```c++
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/basic-auth/user/pass"},
+cpr::Response r = cpr::Get(cpr::Url{"https://httpbin.org/basic-auth/user/pass"},
                   cpr::Authentication{"user", "pass", cpr::AuthMode::BASIC});
 std::cout << r.text << std::endl;
 
@@ -271,7 +281,7 @@ std::cout << r.text << std::endl;
 This uses [Basic Authentication](https://en.wikipedia.org/wiki/Basic_access_authentication). To use [Digest Authentication](https://en.wikipedia.org/wiki/Digest_access_authentication), just use the `DIGEST` authentication mode:
 
 ```c++
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/digest-auth/auth/user/pass"},
+cpr::Response r = cpr::Get(cpr::Url{"https://httpbin.org/digest-auth/auth/user/pass"},
                   cpr::Authentication{"user", "pass", cpr::AuthMode::DIGEST});
 std::cout << r.text << std::endl;
 
@@ -283,12 +293,12 @@ std::cout << r.text << std::endl;
  */
 ```
 
-and like a good friend, cpr handles the negotiation for you.  `cpr::Authentication{"user", "pass", cpr::AuthMode::NTLM}` is also available for [NTLM authentication](https://en.wikipedia.org/wiki/NTLMSSP).
+cpr lets libcurl handle the authentication exchange. `cpr::AuthMode` also offers `NTLM`, `NEGOTIATE`, `ANY`, and `ANYSAFE`. Which mechanisms can succeed depends on the libcurl build and the server.
 
 Authentication via an [OAuth - Bearer Token](https://en.wikipedia.org/wiki/OAuth) can be done using the `Bearer` authentication object:
 
 ```c++
-cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/bearer"},
+cpr::Response r = cpr::Get(cpr::Url{"https://httpbin.org/bearer"},
                   cpr::Bearer{"ACCESS_TOKEN"});
 std::cout << r.text << std::endl;
 
@@ -300,26 +310,6 @@ std::cout << r.text << std::endl;
  */
 ```
 
-Built in [OAuth - Bearer Token](https://en.wikipedia.org/wiki/OAuth) authentication is available in case your `libcurl` version is >= `7.61.0`.
-For versions of `libcurl` < `7.61.0`, you have to manipulate the header of your request manually.
-```c++
-#if CPR_LIBCURL_VERSION_NUM >= 0x073D00
-    // Perform the request like usually:
-    cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/bearer"},
-                  cpr::Bearer{"ACCESS_TOKEN"});
-#else
-    // Manually add the Authorization header:
-    cpr::Response r = cpr::Get(cpr::Url{"http://www.httpbin.org/bearer"},
-                  cpr::Header{{"Authorization", "Bearer ACCESS_TOKEN"}});
-#endif
-std::cout << r.text << std::endl;
-
-/*
- * {
- *   "authenticated": true,
- *   "token": "ACCESS_TOKEN"
- * }
- */
-```
+`cpr::Bearer` is available with every [supported system libcurl version](/#requirements).
 
 With these basic operations, modern C++ has access to a significant portion of the world wide web's APIs. For more complex applications, check out the [Advanced Usage guides](/advanced-usage.html).
