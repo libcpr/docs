@@ -9,7 +9,7 @@ Source for [docs.libcpr.dev](https://docs.libcpr.dev), built with Docusaurus and
 
 ## Develop locally
 
-Use Node.js 24 and a full Git checkout with the release tags.
+Use the Node.js version specified in `.nvmrc` and a full Git checkout with the release tags.
 
 ```sh
 git fetch --tags

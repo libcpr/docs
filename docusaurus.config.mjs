@@ -35,23 +35,22 @@ export default {
     format: 'detect',
     hooks: { onBrokenMarkdownLinks: 'throw' },
   },
-  presets: [
+  plugins: [
     [
-      'classic',
+      '@docusaurus/plugin-content-docs',
       {
-        blog: false,
-        docs: {
-          versions: {
-            current: { label: 'Next', path: 'next', banner: 'unreleased', badge: false },
-            ...Object.fromEntries(
-              releases.map((release) => [release, { path: release, banner: 'none', badge: false }]),
-            ),
-          },
+        versions: {
+          current: { label: 'Next', path: 'next', banner: 'unreleased', badge: false },
+          ...Object.fromEntries(
+            releases.map((release) => [release, { path: release, banner: 'none', badge: false }]),
+          ),
         },
-        theme: { customCss: './src/css/custom.css' },
       },
     ],
+    '@docusaurus/plugin-content-pages',
+    '@docusaurus/plugin-sitemap',
   ],
+  themes: [['@docusaurus/theme-classic', { customCss: './src/css/custom.css' }]],
   themeConfig: {
     colorMode: {
       respectPrefersColorScheme: true,
