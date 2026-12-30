@@ -14,7 +14,7 @@ cpr::Response r = fr.get(); // This blocks until the request is complete
 std::cout << r.text << std::endl;
 ```
 
-The call is otherwise identical except instead of `Get`, it's `GetAsync`. Similarly for POST requests, you would call `PostAsync`. The return value of an asynchronous call is actually an `AsyncWrapper<Response>`, which exposes public member functions analogous to those of [`std::future<T>`](https://en.cppreference.com/cpp/thread/future):
+The call is otherwise identical except instead of `Get`, it's `GetAsync`. Similarly for POST requests, you would call `PostAsync`. The return value of an asynchronous call is actually an `AsyncWrapper<Response, true>`, which exposes public member functions analogous to those of [`std::future<T>`](https://en.cppreference.com/cpp/thread/future):
 
 ```cpp
 cpr::AsyncResponse fr = cpr::GetAsync(cpr::Url{"http://www.httpbin.org/get"});
@@ -63,6 +63,24 @@ for (cpr::AsyncWrapper<cpr::Response, true>& pending : responses) {
 
 `Cancel()` signals a cancellation request and returns without waiting for the transfer to stop. If a transfer has already reached the server, cancellation cannot undo its effects. Calling `get()` or `wait()` on a cancelled wrapper throws `std::logic_error`.
 
+An `AsyncResponse` and the wrapper returned by the callback interface can be cancelled the same way:
+
+```cpp
+cpr::AsyncResponse fr = cpr::GetAsync(cpr::Url{"https://example.com/large-file"});
+if (fr.wait_for(std::chrono::seconds{5}) == std::future_status::timeout) {
+    (void) fr.Cancel();
+}
+```
+
+A request that is still queued is not sent at all. An active transfer usually stops within a second. Until then it may still use the session and objects it borrowed, like the stream passed to `Session::DownloadAsync()`. To wait for its end, move the response into a wrapper without cancellation support:
+
+```cpp
+cpr::AsyncWrapper<cpr::Response> stopped = std::move(fr);
+cpr::Response r = stopped.get(); // r.error.code is cpr::ErrorCode::ABORTED_BY_CALLBACK
+```
+
+Destroying an `AsyncResponse` does not cancel its request. Destroying a wrapper returned by a `Multi<method>Async` function does.
+
 Asynchronous requests can also be performed using a `cpr::Session` object. It is important to note that the asynchronous request is performed directly on the session object, modifying it in the process.
 Create the session with `std::make_shared<cpr::Session>()` so the pending task can keep it alive. Wait for the result before using the same session again.
 Here is an example for an asynchronous get request which uses a session object:
@@ -99,6 +117,8 @@ There are a couple of key features to point out here:
 1. The return value is a `std::string`. This isn't hardcoded -- the callback is free to return any value it pleases! When it's time to get that value, a check for if the request is complete is made, and a simple `.get()` call on the future grabs the correct value. This flexibility makes the callback interface delightfully simple, generic, and effective!
 2. The lambda capture is empty, but absolutely doesn't need to be. Anything that can be captured inside a lambda normally can be captured in a lambda passed into the callback interface. This additional vector of flexibility makes it highly preferable to use lambdas, though any functor with a `Response` parameter will compile and work.
 
+The callback also runs if you call `Cancel()` on the returned wrapper. The error code of its response is `cpr::ErrorCode::ABORTED_BY_CALLBACK` then.
+
 Additionally, you can enforce immutability of the `Response` simply with a `const Response&` parameter instead of `Response`.
 
 To use asynchronous callbacks on a session, create the session with `std::make_shared<cpr::Session>()` so the task can keep it alive.
@@ -106,7 +126,7 @@ To use asynchronous callbacks on a session, create the session with `std::make_s
 std::shared_ptr<cpr::Session> session = std::make_shared<cpr::Session>();
 cpr::Url url = cpr::Url{"http://www.httpbin.org/get"};
 session->SetUrl(url);
-cpr::AsyncWrapper<std::string> future_text = session->GetCallback([](cpr::Response r) {
+cpr::AsyncWrapper<std::string, true> future_text = session->GetCallback([](cpr::Response r) {
         return r.text;
     });
 // Sometime later
